@@ -5,6 +5,8 @@ import re
 from dataclasses import dataclass, field
 from typing import List, Optional, Callable
 
+from src.open_literature import open_literature
+
 from .research_handler import ResearchHandler
 
 # Markdown source links emitted by ResearchHandler._format_research_report,
@@ -41,6 +43,8 @@ class ResearchService:
         result = await service.research("quantum computing advances 2024")
         print(result.summary)
     """
+
+    open_literature = staticmethod(open_literature)
 
     def __init__(self):
         self.handler = ResearchHandler()
