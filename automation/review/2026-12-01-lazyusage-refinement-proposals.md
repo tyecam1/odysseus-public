@@ -519,10 +519,10 @@ acceptance paths come from an owed `owner_acceptance` debt (after recorded verif
 took was not read. Not checked: what the 9 host skips share (the earlier host findings may cover them).
 Follow-up read (lab record, 16 December): of the 10 owed `owner_acceptance` debts in the same run, 3 recorded commit shas
 are on GitHub, each as a merged odysseus PR (#387, #405, #407), and 7 are not found by the commits API; why was not
-checked. For those 7 a dispatched verification would first need the head recovered or the debt superseded. For #405 and
-#407 the merge decision alone does not settle card-level acceptance: each leaves a governed step owed (the first
-coordinator-lane check for glm-flash; the two-slot lab canary). Skip reasons and owed debts are read from
-`am lazy status` (`checkpoint.skipped`, `checkpoint.owed_reviews`).
+checked. For those 7, a verification needs the recorded head located (lab delivery commits published under another sha, such as 4e8c984b as #395's e30804c0, are also absent from the commits API) or the debt superseded. For #405 and
+#407 the merge decision alone does not settle card-level acceptance: each leaves at least one governed step owed (for #405 the first
+coordinator-lane check for glm-flash, and the currency gate; for #407 the two-slot lab canary). Owed debts are read from the same output
+(`checkpoint.owed_reviews`).
 
 ## Context numbers at writing time
 
