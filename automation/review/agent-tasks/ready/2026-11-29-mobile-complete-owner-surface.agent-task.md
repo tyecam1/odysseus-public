@@ -58,7 +58,7 @@ review_evidence:
     commit_sha: "76da90ade3f3ff7260e2903e7fbc6c5c4d07a44a"
     execution_id: "f452d77f-4130-491e-8e45-aae2905fd3bc"
     verdict: "CHANGES_REQUIRED"
-    summary: "Sol on PR #359 head d48f7f4c, tree-identical to this delivery commit, 2026-12-02: 2 P1, rebutted on the merits by the Opus MERGE judgement; parser slice only."
+    summary: "Sol on PR #359 head d48f7f4c, tree-identical to this delivery commit, 2026-12-02: CHANGES_REQUIRED, 2 P1 + 2 P2; the Opus MERGE judgement rebutted the P1s for the parser slice and carried two conditions."
   - ref: "opus-acceptance-mobile-20261221"
     reviewer_provider: "claude-opus-5-5"
     commit_sha: "76da90ade3f3ff7260e2903e7fbc6c5c4d07a44a"
