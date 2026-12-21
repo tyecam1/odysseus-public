@@ -102,6 +102,17 @@ debts exceed a configured threshold.
 a prompt/preflight change to re-verify these before skipping would either restore eligible
 cards or produce a precise owner ask.
 
+Update 2026-12-21: the eleven cards that run 644c3432 skipped on host or scope reasons were stale host labels in
+card frontmatter, not infrastructure faults: six pinned `laptop` (the owner's laptop is never a worker), three
+`compute-box` (not a registered host id; the obsidian-PhD v2 schema allows `laptop|compute-box|cloud` without naming
+a host), two with no `allowed_paths`. A prompt re-check would not have cleared them. The fixes were card-level
+(odysseus#430, obsidian-PhD#735) plus one runtime change that treats `compute-box` as no host pin (odysseus#429).
+Two cards that need a laptop or home device now say why in `host_required_reason` and stay owner or device work. An
+Opus read of the repositories (not recounted here) found five `cloud` ready cards that would hit the same
+`execution_host_unresolved` once approved, and that the obsidian-PhD card template defaults to
+`execution_host: laptop`, which keeps creating new pins; neither is changed. The two write-scope cards need a scope
+and an owner approval of it, so they stay open.
+
 ## Addendum 2026-12-09: findings from the 7-9 December supervision **[controller]**
 
 Each item below was verified from execution records, the runtime code or a reproduced test
@@ -148,6 +159,16 @@ merged as #375).
 Effect: a timeout late in a write keeps finalisable work.
 Sketch: the writer commits its deliverables before its own full-suite step, or the full suite
 runs out-of-band after finalisation (the controller already re-runs it per head).
+
+Update 2026-12-21: a third form. In run 17b3d218 the writer for `2026-11-26-avenue-to-develop-reservoir` (execution
+b5350766) edited six files (+117/-9) and then hit the Codex 5-hour usage limit while running the focused tests; the
+two writer executions before it in the same run had used most of the window. It ended `timed_out` with the edits
+uncommitted. `am finalize` refused (the execution is not `succeeded`), `am recover` refused until the worktree was
+clean (`worktree_not_clean`), and the run paused ("recovery failed ... resolve it through the governed
+finalize/recover path"). Recovery took a manual clean of that throwaway worktree, `am recover` and `am lazy resume`,
+after the partial diff was saved elsewhere. Sketch (addition): committing before the validation step would have kept
+the work as an unverified delivery for the chain; and an execution ended by a provider-stated limit could be
+recoverable without a manual clean.
 
 ## L. Code: an interactive laptop card was re-adjudicated by the lab **[controller]**
 
