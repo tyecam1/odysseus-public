@@ -68,16 +68,6 @@ allowed, for example a stated account-limit reset (finding X), is still charged,
 half described above. The counter is shared with failed turns and no-delivery executions and
 resets only on a clean delivery, so the charged empty turns a run can take are 8 minus the counter when the
 wait begins (five here, by that inference). Each empty turn made no paid call in this run and charges one tool call.
-
-Update 2026-12-21: a third run ended this way after dispatching work. Run 17b3d218 ran three writers; the third
-(`2026-11-26-avenue-to-develop-reservoir`) was killed by the Codex 5-hour limit, whose reset the provider stated
-(23:42 UTC). From then on its checkpoint held that card as `attempted_this_activation` (a card is not retried in the
-activation that attempted it) and one other card as `provider_unavailable`, both charged; no card was held as
-`provider_usage_window`, the only charge-free park. The counter went from 3 at 19:22 UTC to 8 at 19:58 UTC at rechecks
-about every eight minutes, and the run ended `budget_exhausted` (`max_no_delivery_turns`) about three hours 45 minutes
-before the stated reset, with next action `fresh_activation`. Sketch (addition): a card whose writer failed on a
-provider-stated limit is held until that reset as a charge-free wait, as `provider_usage_window` already is, instead of
-as `attempted_this_activation`.
 Sketch addition: key the charge-free park on the skip codes for owner approval, owed verification
 and provider health (a card left `awaiting_approval` within one activation is recorded as
 `attempted_this_activation`, which would need to be included), and bound the uncharged wait by
@@ -85,6 +75,19 @@ and provider health (a card left `awaiting_approval` within one activation is re
 bounded-persistent-continuation card ("eight consecutive no-delivery continuation turns" and its
 "do not wait forever or repeatedly poll" rule); that card's current NOT YET decision concerns
 restart and disconnect persistence, not this charge.
+
+Update 2026-12-21: a third run ended on this charge (after 73a75f9d above and 644c3432 in finding AE). Run 17b3d218
+ran three writers; the third (`2026-11-26-avenue-to-develop-reservoir`) was killed by the Codex 5-hour limit (see
+finding K's 2026-12-21 update), whose reset the provider stated (23:42 UTC). From then on its checkpoint held that
+card as `attempted_this_activation` (checked before the `quota_parked` branch, and lifted in the same activation once
+a `retry_after` recorded on the card's quota debt has passed) and one other card as `provider_unavailable`; no card
+was skipped as `provider_usage_window`, the only skip that makes an empty turn charge-free. The counter went from 3 at
+19:22 UTC to 8 at 19:58 UTC, over five charged rechecks in 36 minutes, and the run ended `budget_exhausted`
+(`max_no_delivery_turns`) about three hours 45 minutes before the stated reset, with next action `fresh_activation`.
+The runtime already holds the card until that reset; only the charge differs. This is a case for the sketch addition
+above: its provider-health key would also cover an `attempted_this_activation` skip whose card holds a quota debt with
+a stated `retry_after` still ahead, and `quota_retry_pending`, the code the same card gets in a fresh activation before
+the reset (also charged).
 
 ## E. Code: queue visibility should not depend on deploys **[controller]**
 
