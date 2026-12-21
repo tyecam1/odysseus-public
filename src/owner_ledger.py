@@ -2,9 +2,8 @@
 
 A task card with `approval_required: true` used to be lifted only by the owner hand-editing an `approval` block into
 the card. That does not scale to a phone, and it cannot record an advisor model's delegated decision. The ledger holds
-those decisions beside the run records instead: one row per decision, owner-scoped, bound to the card's task id and
-the digest of exactly what it covers (`approval_scope`), never to prose or a title. A change to the covered scope makes
-the row irrelevant, a later decision for the same card supersedes an earlier one, and any decision can be revoked.
+those decisions beside the run records instead. Dispatch uses approvals bound to the owner, repository, task id,
+scope, full card revision and gate class. A later decision supersedes an earlier one, and any decision can be revoked.
 
 Who may write here is the caller's business (the owner's authenticated reply, or an advisor under the standing
 escalation-minimisation rule with its own guardrails): this module only stores, validates and reads. It never decides.
@@ -104,7 +103,8 @@ def _data(row) -> dict | None:
 
 def record(db, *, owner: str, kind: str, task_ref: str, task_id: str, scope_sha256: str, actor: str, via: str,
            rationale: str = "", model: str | None = None, package: str | None = None,
-           reply_digest: str | None = None, defer_days: int | None = None, commit: bool = True) -> str:
+           reply_digest: str | None = None, defer_days: int | None = None, commit: bool = True,
+           card_revision: str | None = None, owner_gate_class: str | None = None) -> str:
     """Store one decision and supersede any earlier active decision for the same card. Returns the row id."""
     from core.database import RoutingDecision
     from src import estate_router
@@ -119,6 +119,13 @@ def record(db, *, owner: str, kind: str, task_ref: str, task_id: str, scope_sha2
     if not isinstance(task_ref, str) or ":" not in task_ref or len(task_ref) > 240 or not _REPO.match(task_ref.split(":", 1)[0]):
         raise LedgerError("task_ref is malformed")
     repo = task_ref.split(":", 1)[0]
+    binding = {}
+    if card_revision is not None:
+        if not isinstance(card_revision, str) or not _HEX64.fullmatch(card_revision):
+            raise LedgerError("card revision is malformed")
+        if owner_gate_class is not None and not isinstance(owner_gate_class, str):
+            raise LedgerError("owner gate class is malformed")
+        binding = {"card_revision": card_revision, "owner_gate_class": owner_gate_class}
     if not isinstance(via, str) or not _VIA.match(via):
         raise LedgerError("via is malformed")
     if actor == "advisor" and not (isinstance(model, str) and _MODEL.match(model)):
@@ -140,7 +147,7 @@ def record(db, *, owner: str, kind: str, task_ref: str, task_id: str, scope_sha2
         escalation_reason=json.dumps({
             "owner": owner, "kind": kind, "actor": actor, "via": via, "task_ref": task_ref, "repo": repo, "task_id": task_id,
             "scope_sha256": scope_sha256, "rationale": _clean(rationale, 300), "package": _clean(package, 40) or None,
-            "reply_digest": _clean(reply_digest, 64) or None, "created": now.isoformat(), "expires": expires})))
+            "reply_digest": _clean(reply_digest, 64) or None, "created": now.isoformat(), "expires": expires, **binding})))
     if commit:
         db.commit()
     return row_id
@@ -196,9 +203,19 @@ def active(db, owner: str, *, task_id: str | None = None) -> list:
 
 
 def approved_scopes(db, owner: str) -> frozenset:
-    """{(repo, task_id, scope_sha256)} the owner (or a delegated advisor) has approved and not revoked. The repository is
-    part of the identity: the same task id and scope in two repositories are two cards."""
+    """{(repo, task_id, scope_sha256)} for policy decisions and ledger reporting. Dispatch uses approved_cards."""
     return frozenset((_repo_of(d), d["task_id"], d["scope_sha256"]) for d in active(db, owner) if d.get("kind") == "approval")
+
+
+def approved_cards(db, owner: str) -> frozenset:
+    """Current approvals with an explicit card revision and gate class. Legacy rows remain in the audit ledger."""
+    return frozenset(
+        (_repo_of(d), d["task_id"], d["scope_sha256"], d["card_revision"], d["owner_gate_class"])
+        for d in active(db, owner)
+        if d.get("kind") == "approval" and _repo_of(d) != "policy"
+        and isinstance(d.get("card_revision"), str) and _HEX64.fullmatch(d["card_revision"])
+        and "owner_gate_class" in d and (d["owner_gate_class"] is None or isinstance(d["owner_gate_class"], str))
+    )
 
 
 def owner_load(db, owner: str, *, open_gates: int, since: datetime) -> dict:
@@ -241,7 +258,8 @@ def listing(db, owner: str, limit: int = 50) -> list:
         if not data or data.get("owner") != owner:
             continue
         out.append({"id": row.id, "status": row.status,
-                    **{k: data.get(k) for k in ("kind", "actor", "via", "task_ref", "rationale", "package", "created", "expires")}})
+                    **{k: data.get(k) for k in ("kind", "actor", "via", "task_ref", "rationale", "package", "created", "expires",
+                                               "card_revision", "owner_gate_class")}})
         if len(out) >= max(1, min(limit, 200)):
             break
     return out

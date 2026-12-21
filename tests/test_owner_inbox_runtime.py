@@ -179,13 +179,38 @@ def confirm(item, **over):
 
 def test_a_confirmed_approval_is_bound_to_the_current_scope(db, frontier, monkeypatch):  # noqa: F811
     add, _ = frontier
-    record, meta = gated(add)
+    record, meta = gated(add, owner_gate_class="security")
     monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: [debt()])
     item = item_for(record, meta)
     text, status = glue.apply_factory(OWNER)(confirm(item), {item["id"]: item}, "d1")
     assert status == "done" and "Approved" in text
     assert ledger.approved_scopes(db, OWNER) == {("odysseus", "g", rt.approval_scope(meta))}
-    assert ledger.listing(db, OWNER)[0]["via"] == "phone-reply"
+    row = ledger.listing(db, OWNER)[0]
+    assert row["via"] == "phone-reply"
+    assert row["card_revision"] == item["fp"]
+    assert row["owner_gate_class"] == "security"
+
+
+@pytest.mark.parametrize("change_gate", [False, True], ids=["body", "protection-class"])
+def test_a_changed_card_needs_a_new_phone_approval(db, frontier, monkeypatch, change_gate):  # noqa: F811
+    add, _ = frontier
+    record, meta = gated(add, owner_gate_class="none")
+    monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: [debt()])
+    item = item_for(record, meta)
+    apply = glue.apply_factory(OWNER)
+    assert apply(confirm(item), {item["id"]: item}, "original")[1] == "done"
+    assert glue.gather(OWNER) == []
+    _, body = rt._contract(rt.refresh_frontier(["odysseus"]), record)
+    changed = {**meta, "owner_gate_class": "security"} if change_gate else meta
+    body = body if change_gate else body + "\nAnother condition applies.\n"
+    monkeypatch.setattr(rt, "_contract", lambda *args: (changed, body))
+    glue._cache["value"] = None
+    [candidate] = glue.gather(OWNER)
+    assert candidate["scope"] == item["scope"] and candidate["fp"] != item["fp"]
+    assert apply(confirm(item), {item["id"]: item}, "old")[1] == "stale"
+    new_item = {**item, "fp": candidate["fp"]}
+    assert apply(confirm(new_item), {item["id"]: new_item}, "fresh")[1] == "done"
+    assert glue.gather(OWNER) == []
 
 
 def test_a_card_made_protected_after_display_cannot_use_the_old_reply(db, frontier, monkeypatch):  # noqa: F811

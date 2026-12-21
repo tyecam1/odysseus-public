@@ -229,6 +229,50 @@ def write_setup(db, monkeypatch):
     return worker
 
 
+@pytest.mark.parametrize("change", [None, "body", "gate", "revocation"], ids=["matches", "body", "gate", "revoked"])
+def test_dispatch_rechecks_approval_after_preflight(db, frontier, monkeypatch, change):
+    from src import owner_ledger
+
+    add, _ = frontier
+    record = add(write=True, approval_required=True, owner_gate_class="none")
+    current = rt.refresh_frontier(["odysseus"])
+    card, body = rt._contract(current, record)
+    approved = owner_ledger.record(
+        db, owner="operator", kind="approval", task_ref=record["ref"], task_id=card["task_id"],
+        scope_sha256=rt.approval_scope(card), actor="owner", via="phone-reply",
+        card_revision=rt.card_revision(card, body), owner_gate_class=card["owner_gate_class"],
+    )
+    worker = write_setup(db, monkeypatch)
+    run_id = activate(db)
+
+    def preflight(units):
+        if change == "revocation":
+            owner_ledger.revoke(db, approved, "operator")
+        elif change:
+            _, bucket, name = rt.portfolio.parse_ref(record["ref"])
+            path = current["roots"]["odysseus"] / rt.portfolio.LAYOUT["odysseus"][0] / bucket / name
+            original = path.read_text()
+            path.write_text(original.replace("owner_gate_class: none", "owner_gate_class: security")
+                            if change == "gate" else original + "\nThe requested outcome changed.\n")
+            updated, new_body = rt._contract(current, record)
+            assert rt.approval_scope(updated) == rt.approval_scope(card)
+            assert rt.card_revision(updated, new_body) != rt.card_revision(card, body)
+        return {"ok": True}
+
+    monkeypatch.setattr(rt, "delegation_preflight", preflight)
+    result = rt.advance(db, run_id)
+    if change is None:
+        assert result["checkpoint"]["in_flight_execution_id"]
+        assert worker.verbs().count("start") == 1
+        return
+    assert result["state"] == "paused"
+    assert "approval withdrawn or card changed" in result["checkpoint"]["pause_reason"]
+    assert not db.query(EstateExecution).count()
+    assert "start" not in worker.verbs()
+    [lease] = db.query(ParkLease).all()
+    assert lease.status == "released"
+
+
 def test_restart_observes_one_actual_write_dispatch(db, frontier, monkeypatch):
     add, _ = frontier
     add(write=True)
