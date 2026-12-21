@@ -30,16 +30,7 @@ repo: tyecam1/odysseus
 branch: ""
 allowed_paths:
   - automation/review/**
-  - config/**
-  - core/**
-  - docs/**
-  - evals/**
-  - integrations/**
-  - routes/**
-  - scripts/**
-  - services/**
-  - src/**
-  - tests/**
+  - docs/misumi-persona-growth-background-programme-closeout.md
 denied_paths:
   - "**/.env"
   - "**/secrets/**"
@@ -61,15 +52,9 @@ inputs:
   - config/memory-sources.yaml
   - Odysseus PR #35 Instagram saved-post importer
 outputs:
-  - automatic local-first transcript-to-persona routing with no normal manual persona selection
-  - compute-aware multi-persona team planner and execution contract
-  - truthful GUI room/presence choreography driven by runtime state
-  - provenance-bearing persona growth graph and longitudinal evaluation corpus
-  - local personal-history distillation from approved ChatGPT, Claude, transcript and repository sources
-  - non-blocking Instagram Saved ingestion with governed fallback routes
-  - continuous low-priority persona research and improvement loop
-  - capability/retrieval improvements grounded in registered repositories without crossing authority boundaries
-  - linear post-convergence Misumi/Odysseus refinement programme with anti-parking continuation rules
+  - delivered, open and superseded matrix of the Misumi persona-growth programme against current dev (read-only reconciliation)
+  - named owner debts and protected handoffs, each with its owner-only step
+  - closeout document at result_path
 result_path: docs/misumi-persona-growth-background-programme-closeout.md
 review_report_path: automation/review/misumi-persona-growth-sol-verification.md
 handoff_model: gpt-5.6-sol
