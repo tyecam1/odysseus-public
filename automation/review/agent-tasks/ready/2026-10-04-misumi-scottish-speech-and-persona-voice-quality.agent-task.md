@@ -15,7 +15,7 @@ architecture: single-plus-verifier
 architecture_rationale: "GLM Flash coordinates a local-first benchmark/evaluation loop; GLM handles bounded difficult implementation only where needed; Sol independently verifies claims and regression evidence. Misumi owns user/persona voice preferences and real-user acceptance; Odysseus owns ASR/TTS runtime selection, host/model routing, performance evidence and fallback behaviour."
 single_agent_baseline: "One coordinator can prepare corpora, run local benchmarks, compare quality/latency/resource use, implement the chosen runtime route and persist evidence. Separate specialist agents are not required unless a bounded implementation problem justifies them."
 execution_host: home
-host_required_reason: "microphone, kiosk hardware and GPU on the home PC"
+host_required_reason: "GPU and speech services on the home PC; kiosk hardware on the interface machine"
 context_budget: medium
 coordination_reason: "Speech quality spans real microphone capture, Glasgow/Scottish-English ASR, general-English regression, local GPU/CPU constraints, persona-specific TTS, fallback routing and physical kiosk acceptance."
 requires_remote_compute: true
