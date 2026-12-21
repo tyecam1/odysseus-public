@@ -336,7 +336,11 @@ def test_a_card_that_needs_the_laptop_is_not_dispatched_to_the_lab(db, queue):
 
 
 def test_an_unknown_execution_host_fails_closed(db, queue):
-    assert blocker(db, queue, execution_host="compute-box") == "execution_host_unresolved"
+    assert blocker(db, queue, execution_host="no-such-box") == "execution_host_unresolved"
+
+
+def test_compute_box_is_not_a_host_pin(db, queue):
+    assert blocker(db, queue, execution_host="compute-box") is None
 
 
 def test_the_lab_host_label_is_accepted(db, queue):

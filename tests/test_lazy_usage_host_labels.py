@@ -1,5 +1,5 @@
-"""`execution_host: compute-box` on a card means the remote worker Odysseus chooses (obsidian-PhD's own
-wording); every other label still resolves strictly against the estate host registry."""
+"""`execution_host: compute-box` on a card pins no host (obsidian-PhD leaves worker selection to Odysseus);
+every other label still resolves strictly against the estate host registry."""
 import pytest
 
 from tests.helpers.import_state import clear_fake_database_modules

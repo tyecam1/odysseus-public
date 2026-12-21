@@ -69,7 +69,8 @@ DELIVERING_KINDS = frozenset({"implementation", "evidence"})
 REVIEW_SIDE_KINDS = frozenset({"evidence"})
 REVIEW_SIDE_PREFIX = "automation/review/"
 CONTROLLER_ROLES = frozenset({"laptop", "interface", "experiment-edge"})
-# obsidian-PhD cards use `execution_host: compute-box` for "the remote worker Odysseus chooses", not a registered host id.
+# obsidian-PhD's card schema allows `execution_host: compute-box` without naming a host; Odysseus owns worker selection,
+# so the label is not a registered host id and pins nothing.
 UNPINNED_HOST_LABELS = frozenset({"compute-box"})
 VERIFICATION_PASS_BASES = ("deterministic_gate",)
 HANDOFF_TASK_TYPES = frozenset({"human-approval", "human-handoff", "handoff"})
