@@ -102,6 +102,27 @@ debts exceed a configured threshold.
 a prompt/preflight change to re-verify these before skipping would either restore eligible
 cards or produce a precise owner ask.
 
+Update 2026-12-21: the eleven cards that run 644c3432 skipped on host or scope reasons were stale host labels in
+card frontmatter, not infrastructure faults: six pinned `laptop` (the owner's laptop is never a worker), three
+`compute-box` (not a registered host id; the obsidian-PhD v2 schema allows `laptop|compute-box|cloud` without naming
+a host), two with no `allowed_paths` or `result_path`. A prompt re-check would not have cleared them. The changes were
+card-level (odysseus#430, obsidian-PhD#735) plus one runtime change that treats `compute-box` as no host pin
+(odysseus#429). Together they cover all six laptop cards and all three compute-box cards, which answers finding AE's
+"not checked" on the nine host skips: the persona-growth card is repointed to the lab (#430), research-evolution is
+unpinned (#735), and four cards now name the device-only resource in `host_required_reason` (#430). All four were
+skipped on the pin, so none was classed as reconnaissance, which skips the host check. Two (the Z.AI classifier and
+Scottish-speech cards) have `approval_required: false`. The Brave adapter carries an approval block. Subscription usage
+has neither, so its approval is in the owner ledger (inferred, not read; the run's owed list holds no
+`owner_approval` debt for it). The four stay owner or device work, and the Scottish-speech card is now pinned `home`
+and skips as `execution_host_not_selected`. The same applies to the repointed persona-growth card
+(`approval_required: true`, no approval block, no owed `owner_approval` debt, so an inferred ledger approval). It is
+high-risk with broad `allowed_paths` (`src/**`, `config/**`, `core/**` and others), so once odysseus#430 is deployed
+it could be dispatched as a lab write under that approval. The redeploy is held until the ledger has been read and,
+if an approval is there, the owner confirms it. On obsidian-PhD main
+(2dc8c08b), five approval-gated `cloud` ready cards would hit the same `execution_host_unresolved` once approved, and
+the v2 example block in its frontmatter schema shows `execution_host: laptop`, which new cards may copy; neither is
+changed. The two write-scope cards need a scope and an owner approval of it, so they stay open.
+
 ## Addendum 2026-12-09: findings from the 7-9 December supervision **[controller]**
 
 Each item below was verified from execution records, the runtime code or a reproduced test
@@ -148,6 +169,18 @@ merged as #375).
 Effect: a timeout late in a write keeps finalisable work.
 Sketch: the writer commits its deliverables before its own full-suite step, or the full suite
 runs out-of-band after finalisation (the controller already re-runs it per head).
+
+Update 2026-12-21: a third case: a usage limit again, as with 5656d761, but during the focused tests rather than the
+full suite. In run 17b3d218 the writer for `2026-11-26-avenue-to-develop-reservoir` (execution b5350766) edited six
+files (+117/-9) and then hit the Codex 5-hour usage limit while running the focused tests; the two writer executions
+before it in the same run probably used most of that window (inferred from the window, not measured per execution).
+It was recorded `timed_out` with the edits uncommitted. `am finalize` refused (the execution is not `succeeded`),
+`am recover` refused until the worktree was clean (`worktree_not_clean`), and the run paused ("recovery failed ...
+resolve it through the governed finalize/recover path"). Recovery took a manual clean of that throwaway worktree,
+`am recover` and `am lazy resume`, after the partial diff was saved elsewhere. Sketch (addition): committing before
+the validation step would have left the worktree clean, so the automatic recovery would have kept the commit for a
+governed push. The runtime would still record the write as failed, so treating it as an unverified delivery for the
+chain also needs a runtime change.
 
 ## L. Code: an interactive laptop card was re-adjudicated by the lab **[controller]**
 
