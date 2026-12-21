@@ -14,13 +14,13 @@ execution_mode: staged-loop
 architecture: single-plus-verifier
 architecture_rationale: "One persistent Sonnet-class coordinator should own the cross-repository programme and continuously consume the dependency-ready frontier. Misumi remains authority for persona identity, behaviour, household/UI semantics and domain-specific evaluation; Odysseus remains authority for routing, model/host selection, execution lifecycle, telemetry and background scheduling. Local models and deterministic workers execute bounded classification, extraction, evaluation and research packets. Opus is used at architecture boundaries; Sol remains an independent retrospective verifier."
 single_agent_baseline: "One persistent coordinator can reconstruct live state, sequence existing persona/runtime tasks, dispatch bounded local workers, maintain the growth/evaluation frontier and continue while any dependency-ready work exists. Specialist workers and models do not create another queue, router, memory store or authority."
-execution_host: laptop
+execution_host: lab
 context_budget: high
 coordination_reason: "The objective spans persona canon, automatic transcript routing, compute-aware multi-persona collaboration, interface choreography, local personal-history distillation, Instagram ingestion, cross-repository capability development, background research and longitudinal evaluation. It must progress as one programme rather than a collection of parked cards."
 requires_remote_compute: true
-requires_local_model: true
+requires_local_model: false
 requires_zotero: false
-requires_mcp: true
+requires_mcp: false
 requires_web: true
 verification_route: V3_INDEPENDENT_MODEL_ADJUDICATION
 risk_level: high

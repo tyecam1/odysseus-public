@@ -15,6 +15,7 @@ architecture: single-owner-plus-bounded-verifier
 architecture_rationale: "One coding owner diagnoses both Windows launcher paths, tests only supported remedies, and implements a reversible change; independent verification checks safety, model isolation and rollback. No duplicate gateway."
 single_agent_baseline: "Restore genuinely classified, autonomous tool execution for both Z.AI launchers while preserving native claude; otherwise substantiate the upstream limitation and tested least-permissive fallback."
 execution_host: laptop
+host_required_reason: "Windows launchers on the laptop's local Claude Code runtime"
 context_budget: medium
 coordination_reason: "Both affected launchers share the local Claude Code runtime and endpoint, so diagnosis, changes and proof should have a single accountable owner."
 requires_remote_compute: false
