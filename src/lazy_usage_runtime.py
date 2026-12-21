@@ -69,6 +69,8 @@ DELIVERING_KINDS = frozenset({"implementation", "evidence"})
 REVIEW_SIDE_KINDS = frozenset({"evidence"})
 REVIEW_SIDE_PREFIX = "automation/review/"
 CONTROLLER_ROLES = frozenset({"laptop", "interface", "experiment-edge"})
+# obsidian-PhD cards use `execution_host: compute-box` for "the remote worker Odysseus chooses", not a registered host id.
+UNPINNED_HOST_LABELS = frozenset({"compute-box"})
 VERIFICATION_PASS_BASES = ("deterministic_gate",)
 HANDOFF_TASK_TYPES = frozenset({"human-approval", "human-handoff", "handoff"})
 EVIDENCE_TASK_TYPES = frozenset({"evidence-synthesis", "evidence-gathering", "evidence"})
@@ -881,7 +883,7 @@ def _host_capabilities(host_id):
 def _capability_blocker(meta, host_id, qualified):
     """Validate what the card requires against the host actually selected, before dispatch."""
     label = meta.get("execution_host")
-    if label:
+    if label and str(label).strip().lower() not in UNPINNED_HOST_LABELS:
         target = _resolve_host(label)
         if target is None:
             return "execution_host_unresolved"
