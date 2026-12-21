@@ -66,7 +66,7 @@ inference. The provider-window half of this finding now exists: a turn is charge
 card was skipped for `provider_usage_window` (it parks at 900 s). A provider whose health is not
 allowed, for example a stated account-limit reset (finding X), is still charged, as is the frontier
 half described above. The counter is shared with failed turns and no-delivery executions and
-resets only on a clean delivery, so the empty turns a run can take are 8 minus the counter when the
+resets only on a clean delivery, so the charged empty turns a run can take are 8 minus the counter when the
 wait begins (five here, by that inference). Each empty turn made no paid call in this run and charges one tool call.
 Sketch addition: key the charge-free park on the skip codes for owner approval, owed verification
 and provider health (a card left `awaiting_approval` within one activation is recorded as
@@ -517,6 +517,12 @@ dispatches either for such a debt, but did not read every dispatch path. Both
 acceptance paths come from an owed `owner_acceptance` debt (after recorded verification, or after a
 `delivered_pending_acceptance` outcome at the same revision), not from the card's own gate; which path each of the 8
 took was not read. Not checked: what the 9 host skips share (the earlier host findings may cover them).
+Follow-up read (lab record, 16 December): of the 10 owed `owner_acceptance` debts in the same run, 3 recorded commit shas
+are on GitHub, each as a merged odysseus PR (#387, #405, #407), and 7 are not found by the commits API; why was not
+checked. For those 7, a verification needs the recorded head located (lab delivery commits published under another sha, such as 4e8c984b as #395's e30804c0, are also absent from the commits API) or the debt superseded. For #405 and
+#407 the merge decision alone does not settle card-level acceptance: each leaves at least one governed step owed (for #405 the first
+coordinator-lane check for glm-flash, and the currency gate; for #407 the two-slot lab canary). Owed debts are read from the same output
+(`checkpoint.owed_reviews`).
 
 ## Context numbers at writing time
 
