@@ -109,10 +109,13 @@ a host), two with no `allowed_paths` or `result_path`. A prompt re-check would n
 card-level (odysseus#430, obsidian-PhD#735) plus one runtime change that treats `compute-box` as no host pin
 (odysseus#429). Together they cover all six laptop cards and all three compute-box cards, which answers finding AE's
 "not checked" on the nine host skips: the persona-growth card is repointed to the lab (#430), research-evolution is
-unpinned (#735), and four cards now name the device-only resource in `host_required_reason` (#430; three of them,
-the Z.AI classifier, Brave adapter and Scottish-speech cards, were skipped on the pin; the fourth, subscription usage,
-is approval-gated reconnaissance, which skips the host check). Those three stay owner or device work, and the
-Scottish-speech card is now pinned `home` and skips as `execution_host_not_selected`. On obsidian-PhD main
+unpinned (#735), and four cards now name the device-only resource in `host_required_reason` (#430). All four were
+skipped on the pin, which means each had already passed its approval gate (the host check runs only after it; three of
+them carry no approval block in the card, so their approvals are in the owner ledger, inferred and not read). The four
+stay owner or device work, and the Scottish-speech card is now pinned `home` and skips as
+`execution_host_not_selected`. The same reasoning applies to the repointed persona-growth card: it is high-risk with
+broad `allowed_paths`, so once odysseus#430 is deployed it becomes dispatchable on the lab under that inferred
+approval; the redeploy is held until the owner confirms it. On obsidian-PhD main
 (2dc8c08b), five approval-gated `cloud` ready cards would hit the same `execution_host_unresolved` once approved, and
 the v2 example block in its frontmatter schema shows `execution_host: laptop`, which new cards may copy; neither is
 changed. The two write-scope cards need a scope and an owner approval of it, so they stay open.
