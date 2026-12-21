@@ -64,6 +64,37 @@ verification_evidence:
     commit_sha: "66c6ae930b83fed8ef7b5545a21b350f6b091e42"
     ref: "lab /tmp/debtsuites-20261207/66c6ae930b.log: 11077 passed, 0 failed; published tree-identical as PR #351 head b9748880 (tree d0a9b650), merged a8c1171e95e2a7c759b98417669f163098d846fa"
     verified_by: "controller (claude-opus-5-5), 2026-12-07: full pytest suite on the lab in a throwaway worktree at exactly this commit"
+review_evidence:
+  - ref: "sol-pr351-b9748880-20261129"
+    reviewer_provider: "gpt-6.2-sol"
+    commit_sha: "66c6ae930b83fed8ef7b5545a21b350f6b091e42"
+    execution_id: "cecf0a07-d95d-41b3-9f6d-1e010d708ad8"
+    verdict: "CHANGES_REQUIRED"
+    summary: "Sol on PR #351 head b9748880 (tree-identical to this commit), 2026-11-29 (restated in the 2026-12-02 merge comment): P1 a phone approval survives a protection-class change (no revision binding); P1 the config attests its own recipient; P2 a transient card read marks the item answered; P2 batch replies log a rejected action as applied:multi."
+  - ref: "opus-acceptance-ownercomm-20261221"
+    reviewer_provider: "claude-opus-5-5"
+    commit_sha: "66c6ae930b83fed8ef7b5545a21b350f6b091e42"
+    execution_id: "cecf0a07-d95d-41b3-9f6d-1e010d708ad8"
+    verdict: "NOT_YET"
+    summary: "Opus acceptance decision 2026-12-21: NOT YET; both P1s are unfixed on dev and the acceptance map still has unmapped gaps."
+acceptance_decision:
+  outcome: "not_yet"
+  execution_id: "cecf0a07-d95d-41b3-9f6d-1e010d708ad8"
+  commit_sha: "66c6ae930b83fed8ef7b5545a21b350f6b091e42"
+  review_ref: "sol-pr351-b9748880-20261129"
+  judge_ref: "opus-acceptance-ownercomm-20261221"
+  next_step: "One fix round with failing-first tests; the transport stays unbound and email disabled. (1) Bind each ledger approval to the card revision and owner_gate_class it was given for, and refuse it at dispatch when either changed. (2) Accept the recipient only against an attestation the writable config cannot rewrite; without one, zero sends. (3) In the result document, turn each remaining acceptance-map gap (PWA, generic push, CSRF, metrics) into a named owner debt or an explicit deferral. Leave src/owner_decisions.py and the advisor-approval worker unchanged. Record the actual model."
+  next_step_paths:
+    - "src/owner_ledger.py"
+    - "src/owner_inbox.py"
+    - "src/owner_inbox_runtime.py"
+    - "src/owner_email.py"
+    - "src/lazy_usage_runtime.py"
+    - "tests/test_owner_ledger.py"
+    - "tests/test_owner_inbox_runtime.py"
+    - "tests/test_owner_email.py"
+    - "tests/test_lazy_usage_runtime.py"
+    - "docs/runtime-work-packages/2026-11-21-owner-intervention-mobile-inbox-acceptance.md"
 ---
 
 ## Plan (written 2026-11-26 by the controller; step 0 is to verify it against HEAD)

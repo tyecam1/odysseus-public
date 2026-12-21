@@ -53,6 +53,30 @@ review_evidence:
   - verdict: "approve"
     reviewer_provider: "claude-opus-5-5"
     ref: "Opus MERGE judgement of 2026-12-02 on PR #359 head d48f7f4c (tree-identical to lab 76da90ad), scoped to the parser slice (plan step 1 and ack recovery); it rebutted Sol's two P1s on the merits. Conditions owed: name the applied labels in partial-failure replies; count failed reminder sends as tries."
+  - ref: "sol-pr359-d48f7f4c-20261202"
+    reviewer_provider: "gpt-6.2-sol"
+    commit_sha: "76da90ade3f3ff7260e2903e7fbc6c5c4d07a44a"
+    execution_id: "f452d77f-4130-491e-8e45-aae2905fd3bc"
+    verdict: "CHANGES_REQUIRED"
+    summary: "Sol on PR #359 head d48f7f4c, tree-identical to this delivery commit, 2026-12-02: CHANGES_REQUIRED, 2 P1 + 2 P2; the Opus MERGE judgement rebutted the P1s for the parser slice and carried two conditions."
+  - ref: "opus-acceptance-mobile-20261221"
+    reviewer_provider: "claude-opus-5-5"
+    commit_sha: "76da90ade3f3ff7260e2903e7fbc6c5c4d07a44a"
+    execution_id: "f452d77f-4130-491e-8e45-aae2905fd3bc"
+    verdict: "NOT_YET"
+    summary: "Opus acceptance decision 2026-12-21: NOT YET. Parser slice merged (#359); step-6 tests for steps 2-5, the live proof and the live acks are unmet; the two 2026-12-02 review conditions are still open on dev."
+acceptance_decision:
+  outcome: "not_yet"
+  execution_id: "f452d77f-4130-491e-8e45-aae2905fd3bc"
+  commit_sha: "76da90ade3f3ff7260e2903e7fbc6c5c4d07a44a"
+  review_ref: "sol-pr359-d48f7f4c-20261202"
+  judge_ref: "opus-acceptance-mobile-20261221"
+  next_step: "Discharge only the two review conditions owed from the 2026-12-02 Opus MERGE judgement. (1) In the multi-decision partial-failure reply, name every applied and every failed label in full; remove the [:100] truncation before reply_formats(). (2) In _ack_old_formats, count a failed acknowledgement send as a try on that log entry, stop retrying the entry at MAX_TRIES, and never let failed sends starve the rest of the review pass. Add offline tests in tests/test_owner_inbox.py for both (no network), and note them in the handoff. Do not start plan steps 2-5, do not deploy, and do not claim any live proof."
+  next_step_paths:
+    - "src/owner_inbox.py"
+    - "src/owner_topic_review.py"
+    - "tests/test_owner_inbox.py"
+    - "automation/review/2026-11-29-mobile-complete-surface-handoff.md"
 ---
 
 ## Evidence (observed live 2026-11-29)
@@ -126,4 +150,4 @@ recon; the parser fix (step 1) may land as its own small PR first.
 
 - Delivered so far: PR #359 merge f3143f3d8c77e74f2a4812e673a60a930b92ee50 (head d48f7f4c = lab 76da90ad): parser slice (ranges, title, reference, ack formats), 456 inbox and ledger tests.
 - Unmet done-when criteria: step-6 tests (acceptance-posting eligibility, S-execution ledger binding, reconciliation idempotence); the live proof; live acks for the nine historical messages (only a synthetic replay exists).
-- Smallest next step (this is what the next dispatch of this card does): dispatch plan steps 2-5 with their tests plus the two owed review conditions, deploy, then record the step-7 live proof and the live acknowledgements.
+- Smallest next step: superseded by the 2026-12-21 acceptance_decision above (the two owed review conditions only); plan steps 2-5, the deploy, the step-7 live proof and the live acknowledgements are later increments.

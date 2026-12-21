@@ -47,6 +47,34 @@ verification_evidence:
     commit_sha: "eda176992dc1008f51546ca032c71a31d640722e"
     ref: "lab /tmp/debtsuites-20261207/eda176992d.log: 11001 passed, 0 failed; published tree-identical as PR #349 head f1ef567e (tree 23f004e6), merged 927d2c2df2ef51236c6220d04a462407c1a08215"
     verified_by: "controller (claude-opus-5-5), 2026-12-07: full pytest suite on the lab in a throwaway worktree at exactly this commit"
+review_evidence:
+  - ref: "sol-pr349-f1ef567e-20261129"
+    reviewer_provider: "gpt-6.2-sol"
+    commit_sha: "eda176992dc1008f51546ca032c71a31d640722e"
+    execution_id: "65be7f9b-22ae-4aeb-8078-fa39b09b4aac"
+    verdict: "CHANGES_REQUIRED"
+    summary: "Sol on PR #349 head f1ef567e (tree-identical to this commit), 2026-11-29: P1 the three-PR cap undercounts when a generated card is unreadable (reproduced live); P1 idle proposals never reach advisor intake; P2 the proposal id drops the blocker citation."
+  - ref: "opus-acceptance-avenue-20261221"
+    reviewer_provider: "claude-opus-5-5"
+    commit_sha: "eda176992dc1008f51546ca032c71a31d640722e"
+    execution_id: "65be7f9b-22ae-4aeb-8078-fa39b09b4aac"
+    verdict: "NOT_YET"
+    summary: "Opus acceptance decision 2026-12-21: NOT YET; the three-PR cap done-when criterion is unmet on dev."
+acceptance_decision:
+  outcome: "not_yet"
+  execution_id: "65be7f9b-22ae-4aeb-8078-fa39b09b4aac"
+  commit_sha: "eda176992dc1008f51546ca032c71a31d640722e"
+  review_ref: "sol-pr349-f1ef567e-20261129"
+  judge_ref: "opus-acceptance-avenue-20261221"
+  next_step: "One fix round with failing-first tests. (1) An unreadable card in a repository's inventory makes the three-PR cap hold (fail closed), never admit. (2) Idle development proposals reach the advisor intake as a proposal disposition. (3) The proposal id includes the blocker citation, so two blockers on one parent and kind stay distinct. Add no other cap, deadline or scheduler; promote no triage proposal. Record the actual model."
+  next_step_paths:
+    - "src/lazy_usage_development.py"
+    - "src/lazy_usage_runtime.py"
+    - "src/lazy_usage_advisor.py"
+    - "tests/test_lazy_usage_development.py"
+    - "tests/test_lazy_usage_runtime.py"
+    - "tests/test_lazy_usage_advisor.py"
+    - "docs/runtime-work-packages/2026-11-26-avenue-to-develop.md"
 ---
 
 ## Plan (written 2026-11-26 by the controller; step 0 is to verify it against HEAD)
