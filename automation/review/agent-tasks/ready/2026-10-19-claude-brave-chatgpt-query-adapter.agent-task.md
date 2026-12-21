@@ -15,6 +15,7 @@ architecture: single-plus-verifier
 architecture_rationale: "Reuse the official Claude-in-Chrome connection planned for Google Scholar Labs; build one ChatGPT-specific adapter with independent policy, security and output verification. No parallel browser stack or agent queue."
 single_agent_baseline: "Claude inspects the current Scholar browser work, attests Claude Code/Brave integration, builds a ChatGPT adapter and skill on the same browser transport, tests the policy gate and runs a bounded operator-observed smoke test if permitted."
 execution_host: laptop
+host_required_reason: "signed-in Brave browser profile with the Claude-in-Chrome extension"
 context_budget: medium
 coordination_reason: "The signed-in browser, external site terms and model-to-model output create credential, prompt-injection and research-integrity risks requiring independent verification."
 requires_remote_compute: false

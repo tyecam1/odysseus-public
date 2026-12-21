@@ -15,6 +15,7 @@ architecture: single-agent-sequential
 architecture_rationale: "Usage attribution needs one ordered observer across provider meters and function executions. Parallel measurement risks contaminated deltas and double-counting."
 single_agent_baseline: "One Claude subscription agent can recover available usage telemetry, correlate it with bounded system-improvement functions, and propose routing changes without modifying canonical configuration."
 execution_host: laptop
+host_required_reason: "local device transcripts of the owner's desktop session"
 context_budget: medium
 coordination_reason: "Keep provider observations and function-run attribution in one ordered ledger. Do not run multiple subscription-heavy functions inside the same attribution window."
 requires_remote_compute: false
