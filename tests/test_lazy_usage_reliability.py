@@ -269,31 +269,48 @@ def test_approval_scope_binds_what_the_owner_approved():
     assert scope != rt.approval_scope({**RADAR, "allowed_paths": ["src/**"]})
 
 
-def valid_approval(meta, **over):
+def valid_approval(meta, body="", **over):
+    """An owner's card-written approval: bound to the scope, the gate class and the card without the approval itself."""
     return {"status": "approved", "approved_by": "tye", "approved_at": "2026-11-19T20:00:00Z",
-            "scope_sha256": rt.approval_scope(meta), **over}
+            "scope_sha256": rt.approval_scope(meta), "owner_gate_class": meta.get("owner_gate_class"),
+            "card_revision": rt.card_revision({k: v for k, v in meta.items() if k != "approval"}, body), **over}
+
+
+def approve_in_card(queue, repo, name, card):
+    ref = queue.add(repo, name, **card)
+    meta, body = rt._contract(rt.refresh_frontier([repo]), {"ref": ref})
+    return queue.add(repo, name, **{**card, "approval": valid_approval(meta, body)})
+
+
+def classify(meta):
+    return rt._classify({"bucket": "ready"}, meta, body="")
 
 
 def test_an_approval_gated_card_leaves_reconnaissance_only_with_a_bound_owner_approval():
-    record = {"bucket": "ready"}
-    assert rt._classify(record, RADAR) == "reconnaissance"
-    assert rt._classify(record, {**RADAR, "approval": valid_approval(RADAR)}) == "implementation"
+    assert classify(RADAR) == "reconnaissance"
+    assert classify({**RADAR, "approval": valid_approval(RADAR)}) == "implementation"
+    scope_only = valid_approval(RADAR)
+    del scope_only["card_revision"], scope_only["owner_gate_class"]
     for bad in (valid_approval(RADAR, scope_sha256="0" * 64),            # approved a different scope
+                valid_approval(RADAR, card_revision="0" * 64),           # approved a different text
+                valid_approval(RADAR, owner_gate_class="security"),      # approved a different class
+                scope_only,                                              # the older form names neither
                 valid_approval(RADAR, approved_by=""),                   # no principal
                 valid_approval(RADAR, status="requested"),
                 "approved"):
-        assert rt._classify(record, {**RADAR, "approval": bad}) == "reconnaissance"
+        assert classify({**RADAR, "approval": bad}) == "reconnaissance"
 
 
 def test_a_scope_change_after_approval_invalidates_it():
     approved = {**RADAR, "approval": valid_approval(RADAR)}
+    assert classify(approved) == "implementation"
     widened = {**approved, "allowed_paths": [*RADAR["allowed_paths"], "src/**"]}
-    assert rt._classify({"bucket": "ready"}, widened) == "reconnaissance"
+    assert classify(widened) == "reconnaissance"
 
 
 def test_approved_implementation_dispatches_as_a_write(db, queue):
     card = {**RADAR, "execution_host": "lab"}                    # the real card names an unregistered host
-    ref = queue.add("odysseus", "radar", **{**card, "approval": valid_approval(card)})
+    ref = approve_in_card(queue, "odysseus", "radar", card)
     verdict = assess(db, queue, ref)
     assert verdict["ok"] is True and verdict["kind"] == "implementation" and verdict["write"] is True
 
@@ -318,7 +335,7 @@ def test_recording_the_approval_reopens_the_card_for_delivery(db, queue, monkeyp
     first = activate(db)
     rt.advance(db, first)
     rt.stop_run(db, first, "operator")
-    queue.add("odysseus", "radar", **{**RADAR, "approval": valid_approval(RADAR)})   # the owner edits the card
+    approve_in_card(queue, "odysseus", "radar", RADAR)                                # the owner edits the card
     verdict = rt._assess(rt.refresh_frontier(["odysseus"]), db.get(LazyUsageRun, activate(db)),
                          {"ref": ref, "repo_id": "odysseus", "bucket": "ready"})
     assert verdict["blocker"] != "awaiting_owner_approval" and verdict["kind"] == "implementation"

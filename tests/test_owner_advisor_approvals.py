@@ -224,7 +224,9 @@ def test_with_delegation_the_advisor_sees_the_body_and_decides_only_the_floor_ca
     assert [d["task_ref"] for d in done] == ["odysseus:ready/m.md"] and [c["role"] for c in calls] == ["opus"]
     assert "Run the bounded owning task" in calls[0]["prompt"]                  # the card body reached the advisor
     glue._cache["value"] = None
-    assert [c["task_id"] for c in glue.gather(OWNER)] == ["h"]
+    # The advisor does not record the card revision yet, so its approval unlocks nothing and the card is still the
+    # owner's to decide. That binding is a precondition for switching the advisor on.
+    assert sorted(c["task_id"] for c in glue.gather(OWNER)) == ["h", "m"]
 
 
 def test_the_kill_switch_keeps_floor_cards_on_the_phone(db, frontier, monkeypatch):  # noqa: F811
@@ -294,7 +296,8 @@ def test_only_an_absent_or_exactly_none_class_can_reach_the_advisor(db, frontier
     monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: [debt("odysseus:ready/m.md", "m")])
     on(monkeypatch)
     delegate(db)
-    assert glue._scan(OWNER)[1] == [] and [c["task_id"] for c in glue.gather(OWNER)] == ["m"]
+    # a class that is not text is malformed: nobody is asked until the card is repaired
+    assert glue._scan(OWNER)[1] == [] and [c["task_id"] for c in glue.gather(OWNER)] == (["m"] if isinstance(cls, str) else [])
 
 
 def test_a_worker_holding_a_stale_scan_cannot_decide_a_card_just_escalated_or_revoked(db, frontier, monkeypatch):  # noqa: F811

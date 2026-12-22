@@ -1,7 +1,7 @@
 """Wiring for the owner inbox: where its candidates come from and what its confirmed replies are allowed to do.
 
 `owner_inbox` holds the protocol and is pure of the database; everything that touches the database, the cards or a model
-lives here. A confirmed approval becomes a row in the owner decision ledger bound to the card's CURRENT scope digest,
+lives here. A confirmed approval becomes a row in the owner decision ledger bound to the card's scope, revision and gate class,
 re-read at the moment of confirmation, so a card that changed after the package was sent cannot be approved by a stale yes.
 """
 from __future__ import annotations
@@ -142,46 +142,53 @@ def _scan(owner: str):
     now = time.monotonic()
     if _cache["value"] is not None and _cache["owner"] == owner and now - _cache["at"] < GATHER_CACHE_SECONDS:
         return _cache["value"]
-    db = SessionLocal()
-    try:
+    with SessionLocal() as db:
         owed = rt.all_owed_reviews(db, owner)
         notices = list(_fix_round_notices(db, owner))
-        approved, held, escalated = (ledger.approved_scopes(db, owner), ledger.held_scopes(db, owner),
-                                     ledger.escalated_scopes(db, owner) | ledger.revoked_scopes(db, owner))
-        delegated = DELEGATION_KEY in approved and _advisor_on()
+        approved, held = ledger.approved_cards(db, owner), ledger.held_scopes(db, owner)
+        policy_approved = DELEGATION_KEY in ledger.approved_scopes(db, owner)
+        delegated = policy_approved and _advisor_on()
         barred_pairs, barred_refs = ledger.barred_cards(db, owner)       # escalated or revoked cards never go (back) to an advisor
-        deleg_decided = DELEGATION_KEY in (approved | held)
-    finally:
-        db.close()
-    frontier = _frontier()
-    out, targets, floor_waiting = notices, [], 0
-    for debt in owed:
-        if debt.get("gate") != "owner_approval" or not isinstance(debt.get("task_ref"), str) or ":" not in debt["task_ref"]:
-            continue
-        ref = debt["task_ref"]
-        try:
-            meta, body = rt._contract(frontier, {"ref": ref})
-        except Exception:
-            continue
-        if not meta or not meta.get("task_id"):
-            continue
-        scope = rt.approval_scope(meta)
-        task_id = str(meta["task_id"])
-        key = (ref.split(":", 1)[0], task_id, scope)
-        if key in approved or key in held:
-            continue
-        if owner_gate_tier(meta) == "advisor" and advisor_floor(meta):
-            floor_waiting += 1
-            if delegated and (key[0], key[1]) not in barred_pairs and ref not in barred_refs and _patient(debt):
-                targets.append({"task_ref": ref, "task_id": task_id, "scope": scope, "meta": meta, "body": body,
-                                "fp": card_facts(meta, body)["fp"],
-                                "priority": str(meta.get("priority") or ""), "opened_at": str(debt.get("opened_at") or "")})
-                continue                     # the advisor decides it; it never reaches the phone unless it escalates
-        # Everything else reaches the owner: an explicit owner class, a card the floor excludes (high risk, human executor,
-        # protected paths), an escalated card, and EVERY card while delegation or the advisor worker is not in force.
-        out.append({"kind": "approval", "task_ref": ref, "task_id": task_id, "scope": scope, "gate": "owner_approval",
-                    "priority": str(meta.get("priority") or ""), "opened_at": str(debt.get("opened_at") or ""),
-                    **card_facts(meta, body), "context": rt.decision_context(debt, frontier, card=(meta, body))})
+        deleg_decided = policy_approved or DELEGATION_KEY in held
+        frontier = _frontier()
+        out, targets, floor_waiting = notices, [], 0
+        for debt in owed:
+            if debt.get("gate") != "owner_approval" or not isinstance(debt.get("task_ref"), str) or ":" not in debt["task_ref"]:
+                continue
+            ref = debt["task_ref"]
+            try:
+                meta, body = rt._contract(frontier, {"ref": ref})
+            except Exception:
+                continue
+            if not meta or not meta.get("task_id"):
+                continue
+            scope = rt.approval_scope(meta)
+            task_id = str(meta["task_id"])
+            key = (ref.split(":", 1)[0], task_id, scope)
+            gate = meta.get("owner_gate_class")
+            if not rt._owner_gate_class_valid(meta):
+                ledger.retire_stale_approval(db, owner, *key, None, gate)
+                continue
+            facts = card_facts(meta, body)
+            needs_owner = ledger.retire_stale_approval(db, owner, *key, facts["fp"], gate)
+            # The debt may name an older revision: a run updates it only when it next reaches the card. The question shown
+            # and the approval recorded both use the card as it is now.
+            if key in held or rt._approval_valid(meta, key[0], facts["fp"], body=body, approvals=approved):
+                continue
+            if not needs_owner and owner_gate_tier(meta) == "advisor" and advisor_floor(meta):
+                floor_waiting += 1
+                if delegated and (key[0], key[1]) not in barred_pairs and ref not in barred_refs and _patient(debt):
+                    targets.append({"task_ref": ref, "task_id": task_id, "scope": scope, "meta": meta, "body": body,
+                                    "fp": facts["fp"],
+                                    "priority": str(meta.get("priority") or ""), "opened_at": str(debt.get("opened_at") or "")})
+                    continue                     # the advisor decides it; it never reaches the phone unless it escalates
+            # Everything else reaches the owner: an explicit owner class, a card the floor excludes (high risk, human executor,
+            # protected paths), an escalated card, and EVERY card while delegation or the advisor worker is not in force.
+            out.append({"kind": "approval", "task_ref": ref, "task_id": task_id, "scope": scope, "gate": "owner_approval",
+                        "priority": str(meta.get("priority") or ""), "opened_at": str(debt.get("opened_at") or ""),
+                        "task_revision": debt.get("task_revision"),
+                        **facts, "context": rt.decision_context(debt, frontier, card=(meta, body))})
+        db.commit()
     if _advisor_on() and floor_waiting and not deleg_decided:
         out.append({"kind": "delegation", "task_ref": "policy:advisor-approvals", "task_id": inbox.DELEGATION_TASK_ID,
                     "scope": inbox.DELEGATION_SCOPE, "priority": "critical", "opened_at": "", "title": "advisor approvals",
@@ -328,7 +335,7 @@ def parse(text: str, open_items: list, echo):
 
 
 def apply_factory(owner: str):
-    def apply(do: dict, items: dict, digest: str):
+    def apply(do: dict, items: dict, digest: str, *, message_id: str | None = None):
         from core.database import LazyUsageRun, RoutingDecision, SessionLocal
         from src import lazy_usage_runtime as rt
         db = SessionLocal()
@@ -368,32 +375,50 @@ def apply_factory(owner: str):
             kinds = {"approve": "approval", "decline": "decline", "defer": "defer"}
             if op not in kinds or (op == "approve" and do.get("confirmed") is not True):
                 return None, "error"                      # an approval is only ever written from a confirmed echo
+            binding = {}
             if item["kind"] == "delegation":
                 if (item.get("task_ref") != "policy:advisor-approvals" or item.get("task_id") != inbox.DELEGATION_TASK_ID
                         or item.get("scope") != inbox.DELEGATION_SCOPE):
                     return None, "error"
             else:
-                # The ledger can already hold the outcome if the inbox stopped
-                # after committing it and before saving the processed message.
-                key = (item["task_ref"].split(":", 1)[0], item["task_id"], item["scope"])
-                if key in (ledger.approved_scopes(db, owner) | ledger.held_scopes(db, owner)):
-                    _cache["value"] = None
-                    return "That is no longer waiting.", "stale"
                 # Check the live owner debt and the revision for every disposition.
                 # A stale decline or defer can otherwise suppress a changed card.
                 still_owed = any(d.get("gate") == "owner_approval" and d.get("task_ref") == item["task_ref"]
+                                 and (d.get("task_revision") is None or
+                                      d.get("opened_at") == item.get("opened_at"))
                                  for d in rt.all_owed_reviews(db, owner))
                 try:
                     meta, body = rt._contract(_frontier(), {"ref": item["task_ref"]})
                 except Exception:
                     meta, body = None, ""
-                if (not still_owed or not meta or rt.approval_scope(meta) != item["scope"] or card_facts(meta, body)["fp"] != item.get("fp")
-                        or str(meta.get("task_id")) != item["task_id"]):
+                repo = item["task_ref"].split(":", 1)[0]
+                task_id = str(meta.get("task_id")) if meta else None
+                scope = rt.approval_scope(meta) if meta else None
+                gate = meta.get("owner_gate_class") if meta else None
+                valid_gate = meta and rt._owner_gate_class_valid(meta)
+                revision = rt.card_revision(meta, body) if valid_gate else None
+                if task_id == item["task_id"]:
+                    ledger.retire_stale_approval(db, owner, repo, task_id, scope, revision, gate)
+                if (not still_owed or not valid_gate or task_id != item["task_id"]
+                        or scope != item["scope"] or revision != item.get("fp")):
+                    db.commit()
                     _cache["value"] = None
                     return "That changed since I sent it. I will ask again if it still needs you.", "stale"
+                # The ledger can already hold the outcome if the inbox stopped
+                # after committing it and before saving the processed message.
+                if ((repo, item["task_id"], item["scope"]) in ledger.held_scopes(db, owner)
+                        or rt._approval_valid(meta, repo, revision, body=body, approvals=ledger.approved_cards(db, owner))):
+                    db.commit()
+                    _cache["value"] = None
+                    return "That is no longer waiting.", "stale"
+                if op == "approve":
+                    binding = {"card_revision": revision, "owner_gate_class": gate}
+            if op == "approve":
+                binding["confirmation_id"] = (f"broker:{message_id}" if message_id else
+                                              f"reply:{item['task_ref']}:{item.get('fp')}:{digest}")
             ledger.record(db, owner=owner, kind=kinds[op], task_ref=item["task_ref"], task_id=item["task_id"],
                           scope_sha256=item["scope"], actor="owner", via="phone-reply", reply_digest=digest,
-                          rationale="owner reply on the phone")
+                          rationale="owner reply on the phone", **binding)
             _cache["value"] = None
             name = (item.get("name") or "it") + (f" ({item['label']})" if item.get("label") else "")
             if item["kind"] == "delegation":
@@ -401,6 +426,10 @@ def apply_factory(owner: str):
                         if op == "approve" else ("Okay, you keep approving." if op == "decline" else "Okay, I will ask again in a week.")), "done"
             return {"approve": f"Approved: {name}. Agents can start it.", "decline": f"Declined: {name}. I will not ask again unless it changes.",
                     "defer": f"Okay, I will ask about {name} again in a week."}[op], "done"
+        except ledger.ConfirmationConsumed:
+            db.commit()
+            _cache["value"] = None
+            return "That confirmation was already used.", "ignored"
         except Exception as exc:
             log.warning("owner inbox action failed: %s", type(exc).__name__)
             return "I could not save that. Please reply again in a moment.", "error"
@@ -448,7 +477,7 @@ def _review_hook():
 
 def run_cycle(owner: str) -> str:
     result = inbox.cycle(owner, gather=lambda: gather(owner), author=author, parse=parse, apply=apply_factory(owner),
-                         digest_facts=digest_facts_factory(owner), review=_review_hook())
+                         digest_facts=digest_facts_factory(owner), review=_review_hook(), bind_reply_id=True)
     try:
         if ADVISOR_APPROVALS_READY:
             void_stale_approvals(owner)             # the kill switch stops NEW decisions, never the checking of approvals in force

@@ -21,7 +21,7 @@ _ADDRESS = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*@strath\.ac\.uk", re.
 _UTC_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _SUBJECT = "Odysseus owner inbox"
 _HEADER_NAMES = {"from", "to", "date", "subject", "mime-version", "content-type", "content-transfer-encoding"}
-_CONFIG_NAMES = {"enabled", "recipient", "attested_recipient", "attestation_expires_at"}
+_CONFIG_NAMES = {"enabled", "recipient"}
 _MAX_CONFIG_BYTES = 4096
 _MAX_BRIEF_CHARS = 8000
 
@@ -49,6 +49,14 @@ class ChannelChoice:
 class Delivery:
     choice: ChannelChoice
     status: Literal["inbox", "sent", "failed"]
+
+
+@dataclass(frozen=True)
+class RecipientAttestation:
+    """Mailbox and UTC expiry supplied by the trusted deployment caller."""
+
+    recipient: str
+    expires_at: str
 
 
 def choose_channel(
@@ -89,9 +97,16 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict:
     return fields
 
 
-def _load_recipient(path: Path, now: datetime) -> str | None:
-    """Read one owner-attested mailbox from private deployment configuration."""
+def _load_recipient(path: Path, attestation: RecipientAttestation | None, now: datetime) -> str | None:
+    """Compare private configuration to the separately supplied owner attestation."""
     try:
+        if not isinstance(attestation, RecipientAttestation) or not _literal_recipient(attestation.recipient):
+            return None
+        expires = attestation.expires_at
+        if not isinstance(expires, str) or not _UTC_TIMESTAMP.fullmatch(expires):
+            return None
+        if datetime.fromisoformat(expires[:-1] + "+00:00") <= now:
+            return None
         dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             if not _private(os.fstat(dir_fd)):
@@ -109,14 +124,7 @@ def _load_recipient(path: Path, now: datetime) -> str | None:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
         if not isinstance(data, dict) or set(data) != _CONFIG_NAMES or data["enabled"] is not True:
             return None
-        recipient, expires = data["recipient"], data["attestation_expires_at"]
-        if not _literal_recipient(recipient) or data["attested_recipient"] != recipient:
-            return None
-        if not isinstance(expires, str) or not _UTC_TIMESTAMP.fullmatch(expires):
-            return None
-        if datetime.fromisoformat(expires[:-1] + "+00:00") <= now:
-            return None
-        return recipient
+        return attestation.recipient if data["recipient"] == attestation.recipient else None
     except (OSError, ValueError, RecursionError):
         return None
 
@@ -181,17 +189,18 @@ def notify(
     owner_preference: Literal["inbox", "email"] | None = None,
     transport: Transport | None = None,
     config_path: Path | None = None,
+    recipient_attestation: RecipientAttestation | None = None,
 ) -> Delivery:
     """Route one existing notification. The inbox remains the reply surface.
 
-    A transport is injected by deployment. There is no network implementation,
-    account enrolment, inbound parser, or alternate sender in this module.
+    The trusted deployment caller injects both the transport and the owner
+    attestation. The writable config can enable or disable the attested mailbox.
     """
     flags = {"detailed": detailed, "urgent": urgent, "owner_preference": owner_preference}
     if transport is None or choose_channel(email_ready=True, **flags).channel == "inbox":
         return Delivery(choose_channel(email_ready=False, **flags), "inbox")
     path = config_path if config_path is not None else CONFIG_PATH
-    recipient = _load_recipient(path, datetime.now(timezone.utc))
+    recipient = _load_recipient(path, recipient_attestation, datetime.now(timezone.utc))
     if recipient is None:
         return Delivery(choose_channel(email_ready=False, **flags), "inbox")
     try:
@@ -202,7 +211,7 @@ def notify(
     if choice.channel == "inbox":
         return Delivery(choice, "inbox")
     now = datetime.now(timezone.utc)
-    if _load_recipient(path, now) != recipient:
+    if _load_recipient(path, recipient_attestation, now) != recipient:
         return Delivery(choose_channel(email_ready=False, **flags), "inbox")
     try:
         if isinstance(brief, str) and 0 < len(brief) <= _MAX_BRIEF_CHARS:

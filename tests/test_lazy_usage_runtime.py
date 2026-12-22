@@ -229,6 +229,55 @@ def write_setup(db, monkeypatch):
     return worker
 
 
+@pytest.mark.parametrize("change", [None, "body", "gate", "revocation"], ids=["matches", "body", "gate", "revoked"])
+def test_dispatch_rechecks_approval_after_preflight(db, frontier, monkeypatch, change):
+    from src import owner_ledger
+
+    add, _ = frontier
+    record = add(write=True, approval_required=True, owner_gate_class="none")
+    current = rt.refresh_frontier(["odysseus"])
+    card, body = rt._contract(current, record)
+    approved = owner_ledger.record(
+        db, owner="operator", kind="approval", task_ref=record["ref"], task_id=card["task_id"],
+        scope_sha256=rt.approval_scope(card), actor="owner", via="phone-reply",
+        card_revision=rt.card_revision(card, body), owner_gate_class=card["owner_gate_class"],
+    )
+    worker = write_setup(db, monkeypatch)
+    run_id = activate(db)
+
+    def preflight(units):
+        if change == "revocation":
+            owner_ledger.revoke(db, approved, "operator")
+        elif change:
+            _, bucket, name = rt.portfolio.parse_ref(record["ref"])
+            path = current["roots"]["odysseus"] / rt.portfolio.LAYOUT["odysseus"][0] / bucket / name
+            original = path.read_text()
+            path.write_text(original.replace("owner_gate_class: none", "owner_gate_class: security")
+                            if change == "gate" else original + "\nThe requested outcome changed.\n")
+            updated, new_body = rt._contract(current, record)
+            assert rt.approval_scope(updated) == rt.approval_scope(card)
+            assert rt.card_revision(updated, new_body) != rt.card_revision(card, body)
+        return {"ok": True}
+
+    monkeypatch.setattr(rt, "delegation_preflight", preflight)
+    result = rt.advance(db, run_id)
+    if change is None:
+        assert result["checkpoint"]["in_flight_execution_id"]
+        assert worker.verbs().count("start") == 1
+        return
+    assert result["state"] == "paused"
+    assert "approval withdrawn or card changed" in result["checkpoint"]["pause_reason"]
+    assert not db.query(EstateExecution).count()
+    assert "start" not in worker.verbs()
+    decision, = owner_ledger.listing(db, "operator")
+    assert decision["status"] == "revoked"
+    debt, = [d for d in result["owed_reviews"] if d["gate"] == "owner_approval"]
+    current_meta, current_body = rt._contract(current, record)
+    assert debt["task_revision"] == rt.card_revision(current_meta, current_body)
+    [lease] = db.query(ParkLease).all()
+    assert lease.status == "released"
+
+
 def test_restart_observes_one_actual_write_dispatch(db, frontier, monkeypatch):
     add, _ = frontier
     add(write=True)
@@ -370,6 +419,164 @@ def test_not_yet_dispatches_only_the_next_step(db, frontier, monkeypatch, pendin
     assert "Run the bounded owning task." not in unit["objective"]
     assert worker.verbs().count("start") == 1
 
+
+def test_a_delivered_gated_card_reopens_one_question_and_dispatches_only_the_approved_followup(
+        db, frontier, monkeypatch, pending_increment, tmp_path):
+    from src import owner_inbox, owner_inbox_runtime as inbox, owner_ledger
+    from tests.test_owner_inbox import Rig, T0, fields
+
+    add, records = frontier
+    ref = add("g", write=True, approval_required=True, owner_gate_class="security")["ref"]
+    worker = write_setup(db, monkeypatch)
+    owner = "operator"
+    run_id = activate(db)
+    run = db.get(LazyUsageRun, run_id)
+    rt._set_review_debts(run, [{"task_id": "g", "task_ref": ref, "gate": "owner_approval"}])
+    db.commit()
+    monkeypatch.setattr(inbox, "_cache", {"at": 0.0, "value": None, "owner": None})
+
+    phone = Rig(tmp_path)
+
+    def cycle(at):
+        owner_inbox.cycle(owner, gather=lambda: inbox.gather(owner), author=lambda _: fields(), parse=phone.parse,
+                          apply=inbox.apply_factory(owner), digest_facts=lambda: {}, state_path=phone.state,
+                          channel_path=phone.channel, clock=lambda: at, bind_reply_id=True,
+                          transport={"send": phone.phone.send, "fetch": phone.phone.fetch})
+
+    def approve(at):
+        item, = [item for item in phone.saved()["items"].values() if item["state"] == "open"]
+        phone.phone.say(f"approve {item['label']}", at)
+        cycle(at + 1)
+        assert phone.saved()["echo"]["armed_at"]
+        phone.phone.say("yes", at + 2)
+        cycle(at + 3)
+        assert len(owner_ledger.approved_cards(db, owner)) == 1
+        return item["label"]
+
+    initial, = inbox.gather(owner)
+    cycle(T0)
+    cycle(T0 + 120)
+    first_label = approve(T0 + 180)
+    first = rt.advance(db, run_id)
+    execution_id = first["checkpoint"]["in_flight_execution_id"]
+    worker.finalize_outcome["commit_sha"] = "a" * 40
+    worker.set_state(execution_id, "succeeded", result=read_result(usage={"paid_calls": 1, "tool_calls": 1}))
+    lane._apply_view(execution_id, worker._view(execution_id))
+    delivered = rt.advance(db, run_id)
+    assert delivered["checkpoint"]["ledger"][ref]["delivery_sha"] == "a" * 40
+    pending_increment["acceptance_decision"]["execution_id"] = execution_id
+    pending_increment["review_evidence"][1]["execution_id"] = execution_id
+    base, body = rt._contract(rt.refresh_frontier(["odysseus"]), records[0])
+    for key, value in pending_increment.items():
+        assert rt.card_revision({**base, key: value}, body) != initial["fp"]
+    records.clear()
+    add("g", write=True, approval_required=True, owner_gate_class="security", **pending_increment)
+
+    waiting = rt.advance(db, run_id)
+    reopened, = [d for d in waiting["owed_reviews"] if d["gate"] == "owner_approval"]
+    inbox._cache["value"] = None
+    question, = inbox.gather(owner)
+    assert question["scope"] == initial["scope"] and question["fp"] != initial["fp"]
+    assert reopened["task_revision"] == question["fp"]
+    assert owner_ledger.approved_cards(db, owner) == frozenset()
+    assert worker.verbs().count("start") == 1
+    assert [d for d in rt.all_owed_reviews(db, owner) if d["gate"] == "owner_approval"] == [reopened]
+
+    published = len(phone.phone.sent)
+    cycle(T0 + 240)
+    cycle(T0 + 360)
+    cycle(T0 + 480)
+    assert len(phone.phone.sent) == published + 1
+    assert approve(T0 + 540) != first_label
+    if waiting["state"] == "paused":
+        recheck_at = datetime.fromisoformat(waiting["checkpoint"]["recheck_at"])
+        monkeypatch.setattr(rt, "utcnow_naive", lambda: recheck_at)
+    second = rt.advance(db, run_id)
+    assert worker.verbs().count("start") == 2
+    assert second["checkpoint"]["write_scope"]["allowed"] == ["src/nested/parser.py"]
+    assert not any(d["gate"] == "owner_approval" for d in second["owed_reviews"])
+
+
+
+def _delivered_gated_card(db, frontier, monkeypatch):
+    """An approved card whose write has been delivered: (run, ref, execution id, edit)."""
+    from src import owner_ledger
+    add, records = frontier
+    ref = add("g", write=True, approval_required=True)["ref"]
+    worker = write_setup(db, monkeypatch)
+    run_id = activate(db)
+    meta, body = rt._contract(rt.refresh_frontier(["odysseus"]), records[0])
+    owner_ledger.record(db, owner="operator", kind="approval", task_ref=ref, task_id="g", actor="owner", via="phone-reply",
+                        scope_sha256=rt.approval_scope(meta), card_revision=rt.card_revision(meta, body), owner_gate_class=None)
+    execution_id = rt.advance(db, run_id)["checkpoint"]["in_flight_execution_id"]
+    worker.finalize_outcome["commit_sha"] = "a" * 40
+    worker.set_state(execution_id, "succeeded", result=read_result(usage={"paid_calls": 1, "tool_calls": 1}))
+    lane._apply_view(execution_id, worker._view(execution_id))
+    rt.advance(db, run_id)
+
+    def edit(**fields):
+        records.clear()
+        add("g", write=True, approval_required=True, **fields)
+        run = db.get(LazyUsageRun, run_id)
+        rt._resolve_met_debts(run, ref, rt.refresh_frontier(["odysseus"]))
+        db.commit()
+        return [d for d in run.checkpoint["owed_reviews"] if d["gate"] == "owner_approval"]
+
+    return db.get(LazyUsageRun, run_id), ref, execution_id, edit
+
+
+def test_evidence_on_delivered_work_asks_the_owner_nothing_until_a_next_step_exists(
+        db, frontier, monkeypatch, pending_increment):
+    from src import owner_ledger
+    _run, _ref, execution_id, edit = _delivered_gated_card(db, frontier, monkeypatch)
+    pending_increment["acceptance_decision"]["execution_id"] = execution_id
+    pending_increment["review_evidence"][1]["execution_id"] = execution_id
+    fields = {}
+    for step in ("verification_evidence", "review_evidence"):          # the controller records them one at a time
+        fields[step] = pending_increment[step]
+        assert edit(**fields) == []
+        assert owner_ledger.approved_cards(db, "operator") == frozenset()       # the old approval is retired all the same
+    other = {**pending_increment["acceptance_decision"], "execution_id": "an-earlier-delivery"}
+    assert edit(**fields, acceptance_decision=other) == []
+    asked, = edit(**fields, acceptance_decision=pending_increment["acceptance_decision"])
+    monkeypatch.setattr(rt, "utcnow_naive", lambda: datetime(2030, 1, 1))
+    again, = edit(**fields, acceptance_decision=pending_increment["acceptance_decision"])
+    assert again == asked                                              # later passes do not ask again
+
+
+def test_a_waiting_question_keeps_its_age_when_the_card_is_edited(db, frontier, monkeypatch, pending_increment):
+    _run, _ref, execution_id, edit = _delivered_gated_card(db, frontier, monkeypatch)
+    pending_increment["acceptance_decision"]["execution_id"] = execution_id
+    first, = edit(**pending_increment)
+    monkeypatch.setattr(rt, "utcnow_naive", lambda: datetime(2030, 1, 1))
+    second, = edit(**pending_increment, notes="a controller edit")
+    assert second["task_revision"] != first["task_revision"] and second["opened_at"] == first["opened_at"]
+
+
+def test_a_quota_failure_does_not_hide_the_question_for_unfinished_work(db, frontier):
+    add, _ = frontier
+    ref = add("g", write=True, approval_required=True)["ref"]
+    run = db.get(LazyUsageRun, activate(db))
+    rt._set_review_debts(run, [{"task_ref": ref, "gate": "verification", "error": "usage limit"}])
+    assert rt._approval_could_unlock(run, ref, {}) is True
+    rt._set_review_debts(run, [{"task_ref": ref, "gate": "verification", "evidence_gap": True}])
+    assert rt._approval_could_unlock(run, ref, {}) is False
+
+
+def test_a_card_that_gains_the_approval_gate_during_preparation_is_not_dispatched(db, frontier, monkeypatch):
+    add, records = frontier
+    add("g", write=True)
+    worker = write_setup(db, monkeypatch)
+
+    def preflight(units):
+        records.clear()
+        add("g", write=True, approval_required=True)
+        return {"ok": True}
+
+    monkeypatch.setattr(rt, "delegation_preflight", preflight)
+    view = rt.advance(db, activate(db))
+    assert view["state"] == "paused" and worker.verbs().count("start") == 0
+    assert db.query(ParkLease).one().status == "released"
 
 
 def _forget_delivery_sha(db, run_id, ref):
@@ -2136,7 +2343,7 @@ def test_owner_queue_lists_pr_cards_once_without_adding_dispatchable_work(db, tm
     assert startup["pull_requests"] == [] and not startup["pr_inventory"][PHD]["stale"]
 
 
-def _residual_review(frontier, monkeypatch, *, verdict="fix_required", docs=False):
+def _residual_review(frontier, monkeypatch, *, verdict="fix_required", docs=False, **parent):
     add, records = frontier
     stage = rt.merge_evaluation_stage
     now = datetime.now(timezone.utc).isoformat()
@@ -2158,7 +2365,7 @@ def _residual_review(frontier, monkeypatch, *, verdict="fix_required", docs=Fals
                                            "completed_at": now, "suite_run_id": "suite-1", "result": "pass"}],
                    review_evidence=[{"ref": "review", "commit_sha": head, "completed_at": now,
                                      "reviewer_provider": "gpt-6.2-sol", "review_verdict_id": review_id,
-                                     "verdict": "CHANGES_REQUIRED", "residuals": residuals}])
+                                     "verdict": "CHANGES_REQUIRED", "residuals": residuals}], **parent)
 
     def pull_source(path, deadline, *, pages=False):
         pull = {"number": 42, "state": "open", "draft": False, "head": dict(source_head),
@@ -2185,6 +2392,27 @@ def _residual_review(frontier, monkeypatch, *, verdict="fix_required", docs=Fals
         {"host_id": LAB, "eligible": True, "qualified_executors": ["claude"]},
     ])
     return card, review_calls, residuals
+
+
+@pytest.mark.parametrize("gate", [None, "none", "security"])
+def test_residual_hook_parks_every_approval_required_parent_before_dispatch(db, frontier, monkeypatch, gate):
+    from src import owner_ledger
+
+    gate_field = {} if gate is None else {"owner_gate_class": gate}
+    card, calls, _ = _residual_review(frontier, monkeypatch, approval_required=True, **gate_field)
+    parent = card("sol-gated", "a" * 40)
+    meta, body = rt._contract(rt.refresh_frontier(["odysseus"]), parent)
+    owner_ledger.record(db, owner="operator", kind="approval", task_ref=parent["ref"], task_id=meta["task_id"],
+                        scope_sha256=rt.approval_scope(meta), actor="owner", via="phone-reply",
+                        card_revision=rt.card_revision(meta, body), owner_gate_class=gate)
+    run_id = activate(db)
+    rt._observe_merge_evaluation(db)
+    event, = db.get(LazyUsageRun, run_id).checkpoint["merge_ledger"]["activation"]["events"]
+    assert (event["action"], event["reason"]) == ("PARK", "protected_gate_hit")
+    assert not calls
+    assert not rt._fix_round_frontier(db, db.get(LazyUsageRun, run_id), rt.refresh_frontier(["odysseus"]))[
+        "fix_round_contracts"]
+    assert db.query(EstateExecution).count() == 0
 
 
 @pytest.mark.parametrize("owner_hold_during_preflight", [False, True])
