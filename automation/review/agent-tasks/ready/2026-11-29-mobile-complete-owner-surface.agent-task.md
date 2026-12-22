@@ -49,6 +49,10 @@ verification_evidence:
     commit_sha: "76da90ade3f3ff7260e2903e7fbc6c5c4d07a44a"
     ref: "lab /tmp/debtsuites-20261207/76da90ade3.log: 11003 passed, 0 failed; published tree-identical as PR #359 head d48f7f4c (tree 050574c7), merged f3143f3d8c77e74f2a4812e673a60a930b92ee50"
     verified_by: "controller (claude-opus-5-5), 2026-12-07: full pytest suite on the lab in a throwaway worktree at exactly this commit"
+  - result: "pass"
+    commit_sha: "bbdfe66d6c97fb464db68cd16a815bef69a8922e"
+    ref: "lab run_suite_sharded, 2026-12-22: this commit with odysseus#444 on dev ca0ae755, 11500 passed; its merge head 9327b52a (same added and removed lines) is on dev as 8b71d124, and the suite for #448 on top of that passed with 11493"
+    verified_by: "controller (claude-opus-5-6 session), 2026-12-22"
 review_evidence:
   - verdict: "approve"
     reviewer_provider: "claude-opus-5-5"
@@ -65,19 +69,36 @@ review_evidence:
     execution_id: "f452d77f-4130-491e-8e45-aae2905fd3bc"
     verdict: "NOT_YET"
     summary: "Opus acceptance decision 2026-12-21: NOT YET. Parser slice merged (#359); step-6 tests for steps 2-5, the live proof and the live acks are unmet; the two 2026-12-02 review conditions are still open on dev."
+  - ref: "sol-pr445-9327b52a-20261222"
+    reviewer_provider: "gpt-6.2-sol"
+    commit_sha: "bbdfe66d6c97fb464db68cd16a815bef69a8922e"
+    execution_id: "82731278-d0bf-4848-84ef-643f70be25e4"
+    verdict: "CHANGES_REQUIRED"
+    summary: "Sol on PR #445 head 9327b52a, which is this commit updated from dev with both test sets kept: P1 an all-stale batch is logged as applied (log only), two P2 on repeated acknowledgements and counter persistence, one P3. Opus merged."
+  - ref: "opus-acceptance-mobile-complete-ow-20261222"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "bbdfe66d6c97fb464db68cd16a815bef69a8922e"
+    execution_id: "82731278-d0bf-4848-84ef-643f70be25e4"
+    verdict: "NOT_YET"
+    summary: "Opus acceptance decision 2026-12-22. NOT YET. Both review conditions are discharged. Plan steps 2 and 3 are retired by the 2 December decision rule. Tests for steps 4 and 5 and the live acknowledgements remain."
 acceptance_decision:
   outcome: "not_yet"
-  execution_id: "f452d77f-4130-491e-8e45-aae2905fd3bc"
-  commit_sha: "76da90ade3f3ff7260e2903e7fbc6c5c4d07a44a"
-  review_ref: "sol-pr359-d48f7f4c-20261202"
-  judge_ref: "opus-acceptance-mobile-20261221"
-  next_step: "Discharge only the two review conditions owed from the 2026-12-02 Opus MERGE judgement. (1) In the multi-decision partial-failure reply, name every applied and every failed label in full; remove the [:100] truncation before reply_formats(). (2) In _ack_old_formats, count a failed acknowledgement send as a try on that log entry, stop retrying the entry at MAX_TRIES, and never let failed sends starve the rest of the review pass. Add offline tests in tests/test_owner_inbox.py for both (no network), and note them in the handoff. Do not start plan steps 2-5, do not deploy, and do not claim any live proof."
+  execution_id: "82731278-d0bf-4848-84ef-643f70be25e4"
+  commit_sha: "bbdfe66d6c97fb464db68cd16a815bef69a8922e"
+  review_ref: "sol-pr445-9327b52a-20261222"
+  judge_ref: "opus-acceptance-mobile-complete-ow-20261222"
+  next_step: "Finish the offline part. AGENTS.md 'Decision authority' says acceptance, merging and superseding are not asked of the owner, so plan steps 2 and 3 are retired: do not build them. (1) In src/owner_inbox.py a batch whose actions all return stale is logged as applied:multi. Log it as stale, and list only applied items for a mixed batch; write the failing test first. (2) Pin step 4: an owner_approval debt on a card with owner_gate_class credential becomes a labelled phone item, never goes to the advisor, and needs a fresh confirmation. (3) Pin step 5: an open item whose card gains a valid embedded approval (scope, gate class and revision) is withdrawn on the next cycle without an owner reply, and further cycles change nothing. Change other code only if one of these tests exposes a defect. (4) In the handoff, map each step-6 requirement to its test, state why steps 2 and 3 are retired and that withdrawn is the settled state, leave the live proof open, and record the model used. Run only the inbox and ledger tests."
   next_step_paths:
     - "src/owner_inbox.py"
-    - "src/owner_topic_review.py"
+    - "src/owner_inbox_runtime.py"
     - "tests/test_owner_inbox.py"
+    - "tests/test_owner_inbox_runtime.py"
     - "automation/review/2026-11-29-mobile-complete-surface-handoff.md"
 ---
+
+## Decision recorded 2026-12-22
+
+Plan steps 2 and 3 are retired. `AGENTS.md` (Decision authority) says acceptance, merging and superseding are never asked of the owner, so the phone carries approvals only.
 
 ## Evidence (observed live 2026-11-29)
 

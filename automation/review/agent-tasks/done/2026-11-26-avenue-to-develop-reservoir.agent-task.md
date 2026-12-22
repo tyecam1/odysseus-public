@@ -3,7 +3,7 @@ artifact_type: agent-task
 task_schema: agent-task/v2
 task_id: 2026-11-26-avenue-to-develop-reservoir
 title: "An avenue to develop: triage the inbox and generate unblocking work so agents are never idle"
-status: ready
+status: "done"
 priority: high
 task_type: implementation
 created_by: operator-directed-claude-code
@@ -55,6 +55,10 @@ verification_evidence:
     commit_sha: "a918eb23d2601c01827ed8e2d0272bdaaea9f370"
     ref: "lab run_suite_sharded for odysseus#437 (the delivery head merged onto dev 506f9da1 in throwaway worktrees): rc=0, 11517 collected and run once, 11455 passed, 57 skipped, 5 xfailed, diff check and secret scan clean; the ten live-process tests skipped beside a running writer passed afterwards on the merge commit ca0ae755"
     verified_by: "controller (claude-opus-5-6 session), 2026-12-22: full pytest suite on the lab at this commit merged onto dev"
+  - result: "pass"
+    commit_sha: "b449c357289afe9117cb956101e854cea65b2ecd"
+    ref: "lab run_suite_sharded for odysseus#449, whose head is this commit, merged onto dev 89ed1113: rc=0, 11582 collected and run once, 11520 passed, 57 skipped, 5 xfailed, secret scan clean"
+    verified_by: "controller (claude-opus-5-6 session), 2026-12-22"
 review_evidence:
   - ref: "sol-pr349-f1ef567e-20261129"
     reviewer_provider: "gpt-6.2-sol"
@@ -92,21 +96,24 @@ review_evidence:
     execution_id: "e5af6d44-addb-4452-b783-ec918a700eb7"
     verdict: "NOT_YET"
     summary: "Opus (claude-opus-5-6) 2026-12-22, after reading Sol's verdict: merge #437 (merged as ca0ae755), keep the card at NOT YET. Distinct blocker identity, the card's third item, is not settled, and idle intake can still repeat itself in two cases without a paid call. Re-proposing a handled child after a re-link is a regression against the previous dev."
-acceptance_decision:
-  outcome: "not_yet"
-  execution_id: "e5af6d44-addb-4452-b783-ec918a700eb7"
-  commit_sha: "a918eb23d2601c01827ed8e2d0272bdaaea9f370"
-  review_ref: "sol-pr437-a918eb23-20261222"
-  judge_ref: "opus-acceptance-avenue-20261222c"
-  next_step: "Start from the current HEAD, which must contain ca0ae755e1a8ccbbdc5b10c2151434e857897ceb (odysseus#437, merged). If it does not, stop and report it; do not fetch, switch branch or commit. Fix these with failing-first tests; add no other cap, deadline or scheduler and promote no triage proposal. (1) Proposal ids in src/lazy_usage_development.py: resolve each child's id to the specific blocker it handled, by trying the known parent keys with each candidate blocker. If the id belongs to a blocker of the same parent that has cleared, suppress nothing. Use the first-candidate fallback only when neither resolves. Test a cleared first blocker with a bare legacy id and with an exact id, and a handled child re-linked to a parent with two blockers in either order: the handled blocker is not proposed again and the other one is. (2) Idle intake must not repeat itself: give the pre-emption loop every ref that selection refused, including protected_wait and those past the first 40, with one test each. (3) With advisor_checkpoints=1, a failed or invalid send must stay retryable in the same activation, still inside max_paid_calls and max_advisor_calls; test it. (4) Test a crash after the provider returns on the last paid call: recovery stages no ordinary checkpoint, adopts no hint and renews no tranche. (5) Test at dispatch level that an unreadable card in a repository holds generated work while an eligible owner card still dispatches. (6) Pass the card revision and body to the _classify call in the fix-round path of src/lazy_usage_runtime.py, with a test that an approved approval-gated card's fix round can dispatch and that one whose card changed since the approval cannot. (7) Check that the advisor's provider is available before charging an intake; test that a cooling provider costs no paid call. (8) Correct the work-package document: attribute the comparison of the 40 failures with the baseline to the writer, state what an exact id covers, say that odysseus#439 repaired the card without frontmatter, and replace the sentence that merge authority remains with the owner by a pointer to the repository's decision rule. Run the focused tests and the full suite, record the model used, and stop."
-  next_step_paths:
-    - "src/lazy_usage_development.py"
-    - "src/lazy_usage_runtime.py"
-    - "src/lazy_usage_advisor.py"
-    - "tests/test_lazy_usage_development.py"
-    - "tests/test_lazy_usage_runtime.py"
-    - "tests/test_lazy_usage_advisor.py"
-    - "docs/runtime-work-packages/2026-11-26-avenue-to-develop.md"
+  - ref: "sol-pr449-b449c357-20261222"
+    reviewer_provider: "gpt-6.2-sol"
+    commit_sha: "b449c357289afe9117cb956101e854cea65b2ecd"
+    execution_id: "a55fefb7-866b-45a9-af21-413e6c32f490"
+    verdict: "CHANGES_REQUIRED"
+    summary: "Sol on PR #449 at this head: P1 a no-delivery turn is charged when intake is staged just before a cooldown; P1 an exact id whose blocker name has left the inventory covers the first proposal; three P2 on tests and the record."
+  - ref: "opus-acceptance-avenue-20261222d"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "b449c357289afe9117cb956101e854cea65b2ecd"
+    execution_id: "a55fefb7-866b-45a9-af21-413e6c32f490"
+    verdict: "approve"
+    summary: "Opus after reading Sol: SECURITY: CLEAR, MERGE: YES, ACCEPT. Both P1 are bounded and no regression. Item 6 stays limited: the merge evaluator parks approval-gated parents, that fails closed, and no done-when criterion needs it lifted."
+acceptance_evidence:
+  - accepted_by: "Opus (claude-opus-5-6), 2026-12-22, under AGENTS.md Decision authority"
+    execution_id: "a55fefb7-866b-45a9-af21-413e6c32f490"
+    commit_sha: "b449c357289afe9117cb956101e854cea65b2ecd"
+    merge_sha: "3269fe8b705437db3939e030e4d758807a837c29"
+    ref: "PRs #349, #437 and #449. Done-when: unblocking before reservoir work in order; the three-PR cap holds, an unreadable card included; an uncited item is refused; triage writes only under automation/review/triage; full lab suite green at the merged head. Writer of a55fefb7: not attested (it reached its time limit; the lane's configured class is Sonnet), with two controller corrections. Writer of e5af6d44: gpt-6.2-sol. Before anyone lifts the evaluator's approval park, fix rounds must bind to the full card revision. Follow-ups: charge the turn when the send is claimed; record the blocker name on promoted children."
 ---
 
 ## Plan (written 2026-11-26 by the controller; step 0 is to verify it against HEAD)

@@ -29,6 +29,7 @@ related_tasks:
 allowed_paths:
   - src/lazy_usage_runtime.py
   - tests/test_lazy_usage_runtime.py
+  - "automation/review/blocker-reconciliation/2026-11-09-odysseus-blocked-cards.md"
 forbidden_paths:
   - "**/.env"
   - "**/secrets/**"
@@ -43,6 +44,27 @@ review_evidence:
     reviewer_provider: "claude-opus-5-5"
     commit_sha: "22bd60b1d83a35e0b9fdadc8389efa6376b3afe0"
     ref: "Opus decision 2026-12-10 on PR #388 head 9faa27f4 (tree-identical to this commit): MERGE, conditional on merging #389 first and updating #388 from dev, cross-family to the Codex author. The updated head a1cae898 then passed the full lab suite (11240) and merged as cd5f81fa. Sol (gpt-6.2-sol) on 9faa27f4: CHANGES_REQUIRED (3 P1), adjudicated: the verified_now branch is pre-existing and only narrowed; requeue before an acceptance debt exists is the card's step 2; the Sol citation is not a gate weakness."
+  - ref: "sol-pr388-9faa27f4-20261210"
+    reviewer_provider: "gpt-6.2-sol"
+    commit_sha: "22bd60b1d83a35e0b9fdadc8389efa6376b3afe0"
+    execution_id: "7c1b10ba-495e-4f55-92f8-6368fa6140ae"
+    verdict: "CHANGES_REQUIRED"
+    summary: "Sol on PR #388 head 9faa27f4, tree-identical to this commit: three P1 on a loosely checked Sol row, requeue before an acceptance debt exists, and the verified_now branch. Opus weighed them and merged."
+  - ref: "opus-acceptance-autonomous-blocker-20261222"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "22bd60b1d83a35e0b9fdadc8389efa6376b3afe0"
+    execution_id: "7c1b10ba-495e-4f55-92f8-6368fa6140ae"
+    verdict: "NOT_YET"
+    summary: "Opus acceptance decision 2026-12-22. NOT YET. The requeue mechanism is delivered and in use. The six-case verification, one completed and closed blocked task, and a current Opus route status remain."
+acceptance_decision:
+  outcome: "not_yet"
+  execution_id: "7c1b10ba-495e-4f55-92f8-6368fa6140ae"
+  commit_sha: "22bd60b1d83a35e0b9fdadc8389efa6376b3afe0"
+  review_ref: "sol-pr388-9faa27f4-20261210"
+  judge_ref: "opus-acceptance-autonomous-blocker-20261222"
+  next_step: "Use only repository files and local git history. Add a dated section to the reconciliation record at the current HEAD. (1) Re-verify six cases: the route-skill placeholder (its successor 2026-07-28-route-skill-and-registry-v2 is in done/ and names it in supersedes), the MarkItDown pilot, the repo-intelligence bake-off, the remote-compute dispatch guard, schedule attestation, and one convergence-dependent card. For each give the claimed blocker, evidence path and commit, classification, and next recheck event. (2) Name the tests in tests/test_lazy_usage_runtime.py that keep a protected gate closed. (3) Search git history for one card that was blocked, then delivered by a commit, then closed with acceptance evidence. Record it only if all three are shown; otherwise state that the criterion is open. (4) Replace the 'Opus unqualified' statement with what repository evidence shows, citing paths. (5) Correct the counts. Do not edit or move any card. Mark anything that needs GitHub, the lab or another repository as not checked. Record the model used."
+  next_step_paths:
+    - "automation/review/blocker-reconciliation/2026-11-09-odysseus-blocked-cards.md"
 ---
 
 ## Current increment (2026-12-10): a NOT YET acceptance re-queues its next step (finding N)

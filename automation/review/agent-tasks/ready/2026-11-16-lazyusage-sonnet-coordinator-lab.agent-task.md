@@ -73,6 +73,29 @@ review_evidence:
   - verdict: "approve"
     reviewer_provider: "claude-opus-5-5"
     ref: "Opus decision 2026-12-07 on PR #364 head b53094cd (tree-identical to lab 844029451bc4): INDEPENDENT REVIEW APPROVE; the test fix patches rt.call_worker, which the stop path calls. GLM-5.3 also APPROVE."
+  - ref: "sol-pr364-b53094cd-20261207"
+    reviewer_provider: "gpt-6.2-sol"
+    commit_sha: "844029451bc49e8f15c90be3966f5a79cd6d565e"
+    execution_id: "010f1554-061b-43b3-a22c-49ebe5aeff6e"
+    verdict: "CHANGES_REQUIRED"
+    summary: "Sol on PR #364 head b53094cd, tree-identical to this commit: P1 on which commit carries the verification debt, P2 on the undocumented selector-wait cap. Opus rejected both with reasons and merged."
+  - ref: "opus-acceptance-lazyusage-sonnet-c-20261222"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "844029451bc49e8f15c90be3966f5a79cd6d565e"
+    execution_id: "010f1554-061b-43b3-a22c-49ebe5aeff6e"
+    verdict: "NOT_YET"
+    summary: "Opus acceptance decision 2026-12-22. NOT YET. Sign-in is no longer the blocker. The exact 5.5 pin must become a minimum version before qualification, then one Sonnet-coordinated delivery with a controlled restart is owed."
+acceptance_decision:
+  outcome: "not_yet"
+  execution_id: "010f1554-061b-43b3-a22c-49ebe5aeff6e"
+  commit_sha: "844029451bc49e8f15c90be3966f5a79cd6d565e"
+  review_ref: "sol-pr364-b53094cd-20261207"
+  judge_ref: "opus-acceptance-lazyusage-sonnet-c-20261222"
+  next_step: "In src/lazy_usage_coordinator.py the only accepted Sonnet model is the constant claude-sonnet-5-5, but the CLI's rolling alias already serves claude-sonnet-5-6. Replace the equality check, for a fresh plan and for a persisted plan, with one helper that accepts an attested claude-sonnet version of 5.5 or later. Compare version numbers, not text. Treat a missing minor version as zero, and refuse aliases, other families and malformed ids. Keep the other conditions unchanged: provider claude, model_unverified false, provider-usage-response attestation, lane qualification, and no repeat of a paid call. Keep the existing skip reason string. Write failing tests first: 5-5, 5-6, 5-10 and 6 are accepted; 5, 5-4, an Opus id, a bare alias and a missing attestation are refused, for fresh and persisted plans. Do not edit config: claude-sonnet stays unqualified. Add a short dated section to the result document with the rule, the tests and the model used. Run only the coordinator, delivery and reliability tests."
+  next_step_paths:
+    - "src/lazy_usage_coordinator.py"
+    - "tests/test_lazy_usage_coordinator.py"
+    - "docs/runtime-work-packages/2026-11-16-lazyusage-sonnet-coordinator-lab.md"
 ---
 
 ## Plan (drafted 2026-11-26 by GLM-5.3, same-family GLM and not a verdict; step 0 is to verify it against HEAD)
