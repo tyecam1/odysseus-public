@@ -1760,6 +1760,10 @@ def _choose(frontier, run, plan=None):
             chosen = record, verdict
             break
     _checkpoint(run, skipped=dict(list(skipped.items())[:40]))
+    # The refusals assessment alone cannot reproduce, for the checkpoint's pre-emption: all of them, at the WIP cap
+    # or not.
+    if denials or "selection_refused" in run.checkpoint:
+        _checkpoint(run, selection_refused=list(denials))
     if cap or "wip_denials" in (run.checkpoint or {}):
         _checkpoint(run, wip_denials={ref: _wip_denial(run, reason)
                                       for ref, reason in list(denials.items())[:40]} if at_cap else {})
@@ -1792,9 +1796,9 @@ def preempt_development_at_checkpoint(run):
         frontier = refresh_frontier(run.repo_scope)
     except (OSError, ValueError):
         return
-    denials = run.checkpoint.get("wip_denials") or {}
+    refused = {*(run.checkpoint.get("wip_denials") or {}), *(run.checkpoint.get("selection_refused") or [])}
     for record in _ordered(frontier):
-        if record["ref"] in denials:
+        if record["ref"] in refused:
             continue
         try:
             verdict = _assess(frontier, run, record)
@@ -2349,6 +2353,16 @@ class _ResidualDecisionPending(Exception):
     pass
 
 
+def _fix_parent_kind(db, run, repo_id, ref):
+    """Classify the parent card as dispatch does, on its current revision and body. Unreadable is never a write."""
+    meta, body = _card_snapshot({"task_ref": ref, "repo_id": repo_id}, refresh_frontier([repo_id]))
+    if not meta:
+        return None
+    refresh_owner_ledger(db, run.created_by)        # the sweep can run before any advance has read the ledger
+    revision = card_revision(meta, body) if _owner_gate_class_valid(meta) else None
+    return _classify({"bucket": "ready", "repo_id": repo_id}, meta, revision, body=body)
+
+
 def _convert_fix(db, run_id, stage_id, repo_id, pr, ref, card, review, outcome, merge_eligibility):
     evidence = fix_rounds.packet(repo_id, pr, review, outcome)
     if evidence is None:
@@ -2433,7 +2447,7 @@ def _convert_fix(db, run_id, stage_id, repo_id, pr, ref, card, review, outcome, 
                                         judge_model=row.concrete_model, judge_verdict=answer)
         elif converted["action"] == "FIX" and (not _allowed_paths(card) or
                                                   str(card.get("status", "")).lower() in TASK_TERMINAL or
-                                                  _classify({"bucket": "ready", "repo_id": repo_id}, card) != "implementation"):
+                                                  _fix_parent_kind(db, run, repo_id, ref) != "implementation"):
             converted = fix_rounds.park(outcome, "fix_parent_write_scope_unavailable", judge_id=judge_id,
                                         judge_model=row.concrete_model, judge_verdict=answer)
         elif converted["action"] == "FIX" and fix_rounds.dispatched_for_head(db, prefix, pr["head_sha"]):
@@ -3315,7 +3329,8 @@ def advance(db, run_id):
         # writing the whole pre-reload snapshot back would overwrite a concurrent
         # operator pause/stop that committed while selection ran (both the dispatch and
         # the nothing-eligible paths below start from the freshly locked row).
-        evidence_cp = {key: run.checkpoint[key] for key in ("skipped", "ledger", "owed_reviews", "wip_denials")
+        evidence_cp = {key: run.checkpoint[key]
+                       for key in ("skipped", "ledger", "owed_reviews", "wip_denials", "selection_refused")
                        if key in run.checkpoint}
         run = _load(db, run.id)
         if parallel and (run.checkpoint.get("claim_until") != claim or run.checkpoint["phase"] != "selecting"):

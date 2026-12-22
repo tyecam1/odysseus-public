@@ -23,7 +23,8 @@ target the advisor was actually shown (or a known lane) is adopted automatically
 owner. What the next activation's coordinator reads is a sentence THIS CODE generates from those typed fields, never
 the advisor's prose. Prompt, policy and code refinements are recorded as proposals for the owner and the existing PR
 path; they change nothing by themselves. An idle frontier can also present development proposals through the same
-opt-in checkpoint. Intake only records proposals and keeps the existing tranche.
+opt-in checkpoint. Intake only records proposals and keeps the existing tranche. It uses up a checkpoint only when it
+records them: after a failed or unreadable send they can be sent again, each attempt under its own claim.
 
 Only the owner activates a run, and only the owner's activation can enable this (`advisor_checkpoints`)."""
 from __future__ import annotations
@@ -450,8 +451,10 @@ def run_checkpoint(db, run):
     def end(note, *, disposition_saved=False, **extra):
         updated = {**state(run), "last_note": note, **extra}
         if intake:
-            if updated.get("attempted_key") == key:
-                updated["checkpoints"] = checkpoint_number + 1
+            if not disposition_saved and updated.get("attempted_key") == key:
+                # No disposition, so no checkpoint is used up. The next attempt takes a new claim, still inside the
+                # paid-call and advisor-call caps.
+                updated["intake_retries"] = updated.get("intake_retries", 0) + 1
             outcome = run.checkpoint.get("development_intake_outcome")
             if outcome is None and "provider_usage_window" in (run.checkpoint.get("skipped") or {}).values():
                 outcome = rt.USAGE_WINDOW_WAIT
@@ -467,7 +470,8 @@ def run_checkpoint(db, run):
 
     adv = state(run) or initial_state(run.checkpoint or {})
     checkpoint_number = adv.get("checkpoints", 0)
-    key = f"{run.id}:{checkpoint_number}"                          # stable: it does not move when the call is charged
+    retries = adv.get("intake_retries", 0)
+    key = f"{run.id}:{checkpoint_number}" + (f":{retries}" if retries else "")    # does not move when the call is charged
     if adv.get("attempted_key") == key:
         started = _expiry(adv.get("attempted_at"))
         if started is not None and (_now() - started).total_seconds() < ADVISOR_TIMEOUT_S + CLAIM_GRACE_S:
@@ -488,6 +492,10 @@ def run_checkpoint(db, run):
             return rt._save(db, run, pause_reason=None, recheck_at=None, next_action="refresh_frontier",
                             development_intake_outcome=None)
         return end("no development proposals fit the advisor packet")
+    # The check the launch admits on: a cooling provider must not cost an intake call. Ending here, not in can_review,
+    # keeps the proposals: the run parks and tries again instead of completing.
+    if intake and not estate_router.provider_allows_dispatch("claude").get("allowed"):
+        return end("advisor provider unavailable")
     # Charge BEFORE the call (as the coordinator does): the claim and the spend survive a crash mid-call. The review is
     # a paid dispatch, so it counts against the absolute paid-call cap as well as the advisor-call cap.
     adv.update(attempted_key=key, attempted_at=_now().isoformat(), calls=adv.get("calls", 0) + 1)

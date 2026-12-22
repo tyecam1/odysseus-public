@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from functools import cache
 from hashlib import sha256
 import json
 import os
@@ -28,6 +29,12 @@ REPAIR_CODES = frozenset({"no_deliverable_surface", "write_scope_missing", "deli
 HOST_CODES = frozenset({"execution_host_unresolved", "execution_host_not_a_worker", "execution_host_not_selected",
                         "requires_local_model_unavailable", "requires_mcp_unavailable", "requires_web_unavailable"})
 FAILURE_CODES = frozenset({"failure_backoff", "failed", "repeated_failure", "failure_diagnosis"})
+# Blocker names a proposal ID can cite that need not name a card in the current inventory.
+NAMED_BLOCKERS = REPAIR_CODES | HOST_CODES | FAILURE_CODES | frozenset(cards.HYGIENE_REASONS) | {
+    "zotero_snapshot", "zotero-snapshot", "requires_zotero_unavailable", "reviewer-attestation", "attestation_backfill",
+    "reviewer_model_not_attested", "card-hygiene", "card_repair", "host-repin", "host_repin", "recorded_task_failure",
+    "owner_labour",
+}
 SIBLINGS = {
     "zotero_snapshot": "2026-11-26-zotero-read-snapshot",
     "attestation_backfill": "2026-11-26-card-hygiene-validator-and-sweeper",
@@ -364,25 +371,33 @@ def _proposal(card, kind, **citation):
     return proposal
 
 
+def _blockers(card):
+    return [key for value in _list(card.meta.get("blocked_by"))
+            if _matches(CODE, key := _local_key(value, card.repo))]
+
+
+def _blocked_by_kind(blocker):
+    if blocker in {"zotero_snapshot", "zotero-snapshot", SIBLINGS["zotero_snapshot"]}:
+        return "zotero_snapshot"
+    if blocker in {"reviewer-attestation", "attestation_backfill", "reviewer_model_not_attested"}:
+        return "attestation_backfill"
+    if blocker in {"card-hygiene", "card_repair", SIBLINGS["card_repair"]}:
+        return "card_repair"
+    if blocker in HOST_CODES or blocker in {"host-repin", "host_repin"}:
+        return "host_repin"
+    return "failure_diagnosis"
+
+
 def _unblocking(card, skips, findings, failure, by_key):
     meta = card.meta
     skip = skips.get(card.ref)
-    blockers = [key for value in _list(meta.get("blocked_by"))
-                if _matches(CODE, key := _local_key(value, card.repo))]
-    for blocker in blockers:
+    for blocker in _blockers(card):
         peer = by_key.get((card.repo, blocker))
         if peer and (_protected(peer) or peer.terminal):
             continue
-        if blocker in {"zotero_snapshot", "zotero-snapshot", SIBLINGS["zotero_snapshot"]}:
-            yield _proposal(card, "zotero_snapshot", blocker=blocker)
-        elif blocker in {"reviewer-attestation", "attestation_backfill", "reviewer_model_not_attested"}:
-            yield _proposal(card, "attestation_backfill", blocker=blocker)
-        elif blocker in {"card-hygiene", "card_repair", SIBLINGS["card_repair"]}:
-            yield _proposal(card, "card_repair", blocker=blocker)
-        elif blocker in HOST_CODES or blocker in {"host-repin", "host_repin"}:
-            yield _proposal(card, "host_repin", blocker=blocker)
-        elif not peer or peer.bucket in {"blocked", "inbox"} or peer.ref in skips:
-            yield _proposal(card, "failure_diagnosis", blocker=blocker)
+        kind = _blocked_by_kind(blocker)
+        if kind != "failure_diagnosis" or not peer or peer.bucket in {"blocked", "inbox"} or peer.ref in skips:
+            yield _proposal(card, kind, blocker=blocker)
     if meta.get("requires_zotero") is True or skip == "requires_zotero_unavailable":
         yield _proposal(card, "zotero_snapshot", blocker="requires_zotero_unavailable")
     if skip == "reviewer_model_not_attested":
@@ -450,6 +465,33 @@ def _reservoir(card, debts, pull_requests, ledger):
         yield _proposal(card, "retrospective", metric="observed_no_delivery", count=1, execution=ledger["execution_id"])
 
 
+def _proposal_origins(repo, kind, parents, inventory):
+    """Map every ID a known parent can have produced for this kind to the blocker it handled.
+
+    An exact ID names its blocker, listed still or not. A bare legacy ID went to the first proposal of its parent and
+    kind, so it names the first blocker of that kind the parent lists, cleared or not. It is left unmapped when the
+    parent lists none, because nothing then says which proposal it was.
+    """
+    rows = [card for card in inventory if card.repo == repo and not card.error]
+    by_key = {card.key: card for card in rows}
+    names = NAMED_BLOCKERS | set(by_key) | {blocker for card in rows for blocker in _blockers(card)}
+    origins = {}
+    for parent in parents:
+        if kind == "owner_preparation":
+            legacy = ["owner_labour"]
+        elif TIERS.get(kind) != 0:
+            legacy = [None]                 # this kind has no blocker
+        else:
+            legacy = [blocker for card in rows if card.key == parent and card.bucket != "inbox"
+                      for blocker in _blockers(card) if _blocked_by_kind(blocker) == kind
+                      and not ((peer := by_key.get(blocker)) and _protected(peer))]
+        if legacy:
+            origins[_proposal_id(repo, parent, kind)] = legacy[0]
+        for blocker in names:
+            origins[_proposal_id(repo, parent, kind, blocker)] = blocker
+    return origins
+
+
 def admit_candidates(candidates, inventory, warnings, pull_requests):
     """Apply citation, existing-card de-duplication and per-repository WIP gates."""
     parent_keys = {c.ref: c.key for c in inventory if not c.error}
@@ -461,7 +503,20 @@ def admit_candidates(candidates, inventory, warnings, pull_requests):
     candidate_ids = defaultdict(set)
     for candidate in candidates:
         candidate_ids[subject(candidate)].add(candidate["id"])
-    existing_ids, existing_children, unresolved_children = set(), set(), set()
+    parents = defaultdict(set)
+    for repo, parent, _ in candidate_ids:
+        parents[repo].add(parent)
+    for card in inventory:
+        if not card.error:
+            parents[card.repo].add(card.key)
+
+    @cache
+    def origins(repo, kind):
+        return _proposal_origins(repo, kind, parents[repo], inventory)
+
+    # `handled` pairs a parent and kind with the one blocker an ID covered. `unresolved` holds those where an ID
+    # names no known blocker, so it covers the first proposal.
+    existing_ids, existing_children, handled, unresolved = set(), set(), set(), set()
     for card in inventory:
         ids = {value for value in (card.meta.get("development_proposal_id"), card.key)
                if _matches(PROPOSAL_ID, value)}
@@ -473,11 +528,24 @@ def admit_candidates(candidates, inventory, warnings, pull_requests):
                 existing_children.add(key)
             elif ids.isdisjoint(candidate_ids.get(key, ())):
                 # A handled child can keep its ID when its parent link changes.
-                unresolved_children.add(key)
+                known = origins(card.repo, kind)
+                covered = {(key, known[identity]) for identity in ids if identity in known}
+                handled.update(covered)
+                if not covered:
+                    unresolved.add(key)
+    # A bare legacy ID on a card without a parent link still names its parent.
+    for key in candidate_ids:
+        bare = _proposal_id(*key)
+        if bare in existing_ids:
+            known = origins(key[0], key[2])
+            if bare in known:
+                handled.add((key, known[bare]))
+            else:
+                unresolved.add(key)
 
     eligible, refused = [], {}
     seen = set()
-    legacy_matched = {}
+    first_matched = {}
     holds = {repo: admission(repo, inventory, warnings, pull_requests) for repo in {c["repo"] for c in candidates}}
     for candidate in sorted(candidates, key=lambda c: (TIERS[c["kind"]], _priority(c["priority"]))):
         identity, repo = candidate["id"], candidate["repo"]
@@ -489,11 +557,11 @@ def admit_candidates(candidates, inventory, warnings, pull_requests):
         if not (_matches(CODE, citation.get("blocker")) or _matches(CODE, citation.get("metric"))):
             reason = "development_citation_missing"
         else:
-            # The old ID named the first proposal for a parent and kind. Match it once,
-            # even when that proposal also has an exact current ID in the queue.
-            if _proposal_id(*key) in existing_ids or key in unresolved_children:
-                legacy_matched.setdefault(key, identity)
-            if identity in existing_ids or key in existing_children or identity == legacy_matched.get(key):
+            # Cover the first proposal once, even when it also has an exact current ID in the queue.
+            if key in unresolved:
+                first_matched.setdefault(key, identity)
+            if (identity in existing_ids or key in existing_children or (key, citation.get("blocker")) in handled
+                    or identity == first_matched.get(key)):
                 reason = "development_duplicate"
         if reason:
             refused[identity] = reason

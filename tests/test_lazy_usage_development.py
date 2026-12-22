@@ -225,6 +225,38 @@ def test_handled_child_with_a_changed_parent_link_keeps_deduplication(tmp_path, 
     assert refused[current_id] == "development_duplicate"
 
 
+def proposal_id(*parts):
+    return "dev-" + sha256("/".join((REPO, *parts)).encode()).hexdigest()[:16]
+
+
+def diagnosed(tmp_path):
+    proposals, _ = dev.plan(*dev.snapshot({REPO: tmp_path}), {}, {}, {REPO: (SLUG, [])}.get)
+    return [p["citation"]["blocker"] for p in proposals if p["kind"] == "failure_diagnosis"]
+
+
+@pytest.mark.parametrize("cites,listed", [
+    ((), ["dependency-one", "dependency-two"]),                         # bare legacy id
+    (("dependency-one",), ["dependency-one", "dependency-two"]),        # exact id
+    (("dependency-one",), ["dependency-two"]),                          # exact id, blocker since removed
+])
+def test_an_id_of_a_cleared_blocker_suppresses_nothing(tmp_path, cites, listed):
+    card(tmp_path, "gated", "blocked", blocked_by=listed)
+    card(tmp_path, "dependency-one", "done")
+    card(tmp_path, "handled-child", "done", parent_task="gated", development_kind="failure_diagnosis",
+         development_proposal_id=proposal_id("gated", "failure_diagnosis", *cites))
+    assert diagnosed(tmp_path) == ["dependency-two"]
+
+
+@pytest.mark.parametrize("cites", [(), ("dependency-one",)], ids=["bare", "exact"])
+@pytest.mark.parametrize("listed", [["dependency-one", "dependency-two"], ["dependency-two", "dependency-one"]])
+def test_a_relinked_child_covers_only_the_blocker_it_handled(tmp_path, cites, listed):
+    card(tmp_path, "original", "done", blocked_by="dependency-one")
+    card(tmp_path, "current", "blocked", blocked_by=listed)
+    card(tmp_path, "handled-child", "done", parent_task="current", development_kind="failure_diagnosis",
+         development_proposal_id=proposal_id("original", "failure_diagnosis", *cites))
+    assert diagnosed(tmp_path) == ["dependency-two"]
+
+
 def test_pr_inventory_reads_all_pages_and_fails_closed_on_bad_data(monkeypatch):
     def raw(number, labels):
         return {"number": number, "state": "open", "merged_at": None, "merge_commit_sha": None,
