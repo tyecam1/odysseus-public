@@ -509,7 +509,7 @@ def card_revision(meta, body):
     return hashlib.sha256(json.dumps(meta, sort_keys=True, default=str).encode() + body.encode()).hexdigest()
 
 
-def _classify(record, meta):
+def _classify(record, meta, revision=None, *, body=None):
     """Deterministic execution class from the owner card; never from model output."""
     task_type = str(meta.get("task_type") or "").lower()
     mode = str(meta.get("execution_mode") or "").lower()
@@ -518,7 +518,7 @@ def _classify(record, meta):
         return "protected_handoff"
     if record["bucket"] == "review" or task_type in {"review", "independent-review"}:
         return "review"
-    if meta.get("approval_required") is True and not _approval_valid(meta, record.get("repo_id")):
+    if meta.get("approval_required") is True and not _approval_valid(meta, record.get("repo_id"), revision, body=body):
         # Without an owner approval bound to this exact scope the gate is only
         # re-adjudicated; see `approval_scope` for the governed way past it.
         return "reconnaissance"
@@ -534,36 +534,57 @@ def approval_scope(meta):
     return hashlib.sha256(json.dumps(scope, sort_keys=True, default=str).encode()).hexdigest()
 
 
-# {(repo, task_id, scope_sha256)} the owner (or an advisor under a recorded delegation) approved in the decision ledger
-# (src/owner_ledger.py). Refreshed from the database at the top of every `advance`; empty (fail closed) when unreadable.
+# Owner approvals for selection, refreshed at the top of every advance. Dispatch re-reads the owner's ledger directly.
 _LEDGER_APPROVALS: frozenset = frozenset()
+
+
+def _read_owner_approvals(db, owner):
+    try:
+        from src import owner_ledger
+        return owner_ledger.approved_cards(db, owner)
+    except Exception:
+        log.warning("owner decision ledger unreadable; no ledger approval is honoured")
+        return frozenset()
 
 
 def refresh_owner_ledger(db, owner):
     global _LEDGER_APPROVALS
-    try:
-        from src import owner_ledger
-        _LEDGER_APPROVALS = owner_ledger.approved_scopes(db, owner)
-    except Exception:
-        log.warning("owner decision ledger unreadable; no ledger approval is honoured")
-        _LEDGER_APPROVALS = frozenset()
+    _LEDGER_APPROVALS = _read_owner_approvals(db, owner)
 
 
-def _approval_valid(meta, repo_id=None):
-    """An approval bound to the card's CURRENT scope: either an `approval` block the owner wrote in the card, or an
-    approval row in the owner decision ledger for this repository, task id and exact scope digest (a caller that does
-    not know the repository gets card-written approvals only).
+def _owner_gate_class_valid(meta):
+    return "owner_gate_class" not in meta or isinstance(meta["owner_gate_class"], str)
 
-    A model cannot approve itself: the card directory is denied to every writer, and the ledger is written only by
-    the owner's authenticated reply or by a recorded advisor delegation with its own guardrails. Any change to the
-    covered scope invalidates both forms."""
-    if repo_id and (str(repo_id), str(meta.get("task_id") or ""), approval_scope(meta)) in _LEDGER_APPROVALS:
-        return True
+
+def _approval_valid(meta, repo_id=None, revision=None, *, body=None, approvals=None):
+    """Check the exact scope, revision and gate class for either approval source."""
+    scope = approval_scope(meta)
+    gate = meta.get("owner_gate_class")
+    if not _owner_gate_class_valid(meta):
+        return False
+    if repo_id and revision:
+        bindings = _LEDGER_APPROVALS if approvals is None else approvals
+        if (repo_id, str(meta.get("task_id") or ""), scope, revision, gate) in bindings:
+            return True
     approval = meta.get("approval")
-    return (isinstance(approval, dict) and str(approval.get("status", "")).lower() == "approved"
+    return (body is not None and isinstance(approval, dict) and str(approval.get("status", "")).lower() == "approved"
             and isinstance(approval.get("approved_by"), str) and bool(approval["approved_by"].strip())
             and isinstance(approval.get("approved_at"), str) and bool(approval["approved_at"].strip())
-            and approval.get("scope_sha256") == approval_scope(meta))
+            and approval.get("scope_sha256") == scope and "owner_gate_class" in approval
+            and approval["owner_gate_class"] == gate
+            and approval.get("card_revision") == card_revision({k: v for k, v in meta.items() if k != "approval"}, body))
+
+
+def _dispatch_approval_current(db, run, frontier, record, revision):
+    """Check the authoritative card again before admitting the selected work."""
+    try:
+        meta, body = _contract(frontier, record)
+    except (OSError, ValueError, KeyError):
+        return False
+    current = card_revision(meta, body) if _owner_gate_class_valid(meta) else None
+    _reopen_owner_approval(run, record["ref"], meta, body, current)
+    return current == revision and _approval_valid(
+        meta, record["repo_id"], current, body=body, approvals=_read_owner_approvals(db, run.created_by))
 
 
 def _writes(kind, meta):
@@ -603,7 +624,7 @@ def _write_scope(repo_id, meta):
     return {"allowed": allowed, "denied": list(dict.fromkeys([*denied, card_dir]))}
 
 
-def _acceptance_increment(run, task_ref, meta):
+def _acceptance_increment(run, task_ref, meta, revision=None, *, body=None):
     """Return the owner card's reviewed follow-up for the current delivery, if runnable."""
     decision = meta.get("acceptance_decision")
     if not isinstance(decision, dict) or decision.get("outcome") != "not_yet":
@@ -627,7 +648,7 @@ def _acceptance_increment(run, task_ref, meta):
             or not isinstance(allowed, list) or not allowed or not all(merge_evaluator._text(p) for p in allowed)):
         return None
     repo, bucket, _ = portfolio.parse_ref(task_ref)
-    kind = _classify({"repo_id": repo, "bucket": bucket}, meta)
+    kind = _classify({"repo_id": repo, "bucket": bucket}, meta, revision, body=body)
     if bucket != "ready" or not _writes(kind, meta) or _static_blocker(kind, meta, True):
         return None
 
@@ -659,7 +680,7 @@ def _acceptance_increment(run, task_ref, meta):
 
 
 def _task(record, meta, body, kind=None, *, increment=None):
-    kind = kind or _classify(record, meta)
+    kind = kind or _classify(record, meta, card_revision(meta, body), body=body)
     assessment = kind == "reconnaissance"
     write = _writes(kind, meta)
     # Advisory classes read the repository, which the plain local model cannot
@@ -774,13 +795,43 @@ def _execution_resolved(run, execution_id):
     return row.worktree_resolution in {"recovered", "finalized"}
 
 
+def _reopen_owner_approval(run, task_ref, meta, body, revision):
+    """Keep one approval debt for a scope whose prior approval can no longer be used."""
+    if not meta.get("task_id"):
+        return
+    from sqlalchemy.orm import object_session
+    from src import owner_ledger
+
+    db = object_session(run)
+    repo = task_ref.split(":", 1)[0]
+    task_id, scope = str(meta["task_id"]), approval_scope(meta)
+    gate = meta.get("owner_gate_class")
+    if not owner_ledger.retire_stale_approval(db, run.created_by, repo, task_id, scope, revision, gate):
+        return
+    if (meta.get("approval_required") is not True or str(meta.get("status", "")).lower() in TASK_TERMINAL
+            or revision is None
+            or _approval_valid(meta, body=body)):
+        return
+    owed = run.checkpoint.get("owed_reviews", [])
+    if any(_debt_gate(d) == "owner_approval" and d.get("task_ref") == task_ref and d.get("task_revision") == revision
+           for d in owed):
+        return
+    _set_review_debts(run, [*owed, {"task_ref": task_ref, "task_id": task_id, "gate": "owner_approval",
+                                  "task_revision": revision, "scope_sha256": scope,
+                                  "opened_at": utcnow_naive().isoformat(), "priority": meta.get("priority"),
+                                  "next_action": "owner records approval for the current card revision"}])
+
+
 def _resolve_met_debts(run, task_ref, frontier):
     """Drop debts whose own condition is now met by the owner card (approval, review evidence)."""
     key = _task_key(task_ref)
-    meta = _card_meta({"task_ref": task_ref, "repo_id": task_ref.split(":", 1)[0]}, frontier)
+    repo_id = task_ref.split(":", 1)[0]
+    meta, body = _card_snapshot({"task_ref": task_ref, "repo_id": repo_id}, frontier)
+    revision = card_revision(meta, body) if meta and _owner_gate_class_valid(meta) else None
+    _reopen_owner_approval(run, task_ref, meta, body, revision)
     kept = []
     owed = run.checkpoint.get("owed_reviews", [])
-    increment = _acceptance_increment(run, task_ref, meta)
+    increment = _acceptance_increment(run, task_ref, meta, revision, body=body)
     ledger = run.checkpoint.get("ledger") or {}
     if increment is not None and not (ledger.get(task_ref) or {}).get("delivery_sha"):
         # A legacy entry was bound through its acceptance debt (finding S). Record that commit on the entry now,
@@ -801,7 +852,7 @@ def _resolve_met_debts(run, task_ref, frontier):
             if gate == "owner_acceptance" and (verified_now or
                                               (decided(debt) and debt.get("acceptance_after_verification") is True)):
                 continue                  # replaced by newer verification or retired by this delivery's decision
-            if gate == "owner_approval" and _approval_valid(meta, task_ref.split(":", 1)[0]):
+            if gate == "owner_approval" and _approval_valid(meta, repo_id, revision, body=body):
                 continue
             if gate == "verification" and _verification_recorded(meta, debt.get("commit_sha")):
                 # The deterministic check is now on the card, so the finalised write is ready for the owner:
@@ -938,6 +989,9 @@ def _recent_blocker(run, ref, revision, kind=None):
     """Why an unchanged revision should not be dispatched again right now."""
     cp = run.checkpoint
     debts = [d for d in cp.get("owed_reviews", []) if _task_key(d.get("task_ref") or "?:?") == _task_key(ref)]
+    if kind == "reconnaissance" and any(_debt_gate(d) == "owner_approval" and d.get("task_revision") == revision
+                                       for d in debts):
+        return "awaiting_owner_approval"
     retry_due = False
     if any(d.get("acceptance_after_verification") and _debt_gate(d) == "owner_acceptance" for d in debts):
         return "awaiting_owner_acceptance"           # recording the check edits the card, so the revision moved on
@@ -1043,7 +1097,7 @@ def _claude_write_fallback(task, meta, host):
     return alternate
 
 
-def _assess(frontier, run, record):
+def _assess(frontier, run, record, *, snapshot=None):
     """Side-effect-free feasibility verdict for one candidate.
 
     Validates, before any dispatch, that the card's class, authority, required
@@ -1051,19 +1105,21 @@ def _assess(frontier, run, record):
     the single dispatch gate; `blocker` is a stable reason code. Selection and
     the coordinator's evidence both come from here, so they cannot disagree.
     """
-    meta, body = _contract(frontier, record)
-    revision = card_revision(meta, body)
-    kind = _classify(record, meta)
+    meta, body = _contract(frontier, record) if snapshot is None else snapshot
+    revision = card_revision(meta, body) if _owner_gate_class_valid(meta) else None
+    kind = _classify(record, meta, revision, body=body)
     write = _writes(kind, meta)
     verdict = {"ref": record["ref"], "kind": kind, "delivers": write, "ok": False,
                "blocker": None, "revision": revision, "meta": meta, "body": body, "title": meta.get("title"),
                "scope": _write_scope(record["repo_id"], meta) if write else None}
+    if revision is None:
+        return {**verdict, "blocker": "malformed_owner_gate_class"}
     verdict["blocker"] = _static_blocker(kind, meta, write) or _recent_blocker(run, record["ref"], revision, kind)
     if not verdict["blocker"] and write and _repo_lease_held(run, record["repo_id"]):
         verdict["blocker"] = "repo_lease_held"
     if verdict["blocker"]:
         return verdict
-    increment = _acceptance_increment(run, record["ref"], meta)
+    increment = _acceptance_increment(run, record["ref"], meta, revision, body=body)
     if increment is not None:
         verdict["scope"]["allowed"] = increment["next_step_paths"]
     task, write = _task(record, meta, body, kind, increment=increment)
@@ -1268,7 +1324,7 @@ def _wip_card(item, frontier):
         else:
             meta, body = _archived_wip_card(item.task_ref, frontier)
         if meta and _wip_key({"ref": item.task_ref}, meta) == (item.repo_id, item.task_id):
-            return meta, card_revision(meta, body)
+            return meta, body
     except (OSError, ValueError, KeyError):
         pass
     return {}, ""
@@ -1341,14 +1397,13 @@ def _inherit_wip(db, owner):
                                  stage="legacy_acceptance" if _legacy_wip_acceptance(meta) else "execution"))
 
 
-def _wip_wait_gate(meta, repo_id, approved_scopes):
+def _wip_wait_gate(meta, repo_id, revision, approvals, *, body=None):
     gate = meta.get("protected_gate")
     if isinstance(gate, str) and gate in WIP_PROTECTED_GATES:
         return gate
     gate = meta.get("owner_gate_class")
     if (isinstance(gate, str) and gate in WIP_PROTECTED_GATES and meta.get("approval_required") is True
-            and (repo_id, str(meta.get("task_id") or ""), approval_scope(meta)) not in approved_scopes
-            and not _approval_valid(meta)):
+            and not _approval_valid(meta, repo_id, revision, body=body, approvals=approvals)):
         return gate
     return None
 
@@ -1381,7 +1436,8 @@ def park_work_item(db, owner, task_ref, evidence, next_step, exception=None):
     if str(meta.get("status", "")).lower() in TASK_TERMINAL:
         raise RunError(409, "current owner card is terminal")
     from src import owner_ledger
-    gate = _wip_wait_gate(meta, repo_id, owner_ledger.approved_scopes(db, owner))
+    revision = card_revision(meta, body)
+    gate = _wip_wait_gate(meta, repo_id, revision, owner_ledger.approved_cards(db, owner), body=body)
     if not gate:
         raise RunError(409, "current owner card has no evidenced protected wait")
     run = db.get(LazyUsageRun, item.run_id) if item.run_id else None
@@ -1402,7 +1458,7 @@ def park_work_item(db, owner, task_ref, evidence, next_step, exception=None):
         raise RunError(409, "parked limit reached; an operator exception rationale is required")
     item.state = "parked"
     item.parking = {"blocker": gate, "evidence": evidence.strip(), "owner": owner,
-                    "task_ref": task_ref, "revision": card_revision(meta, body),
+                    "task_ref": task_ref, "revision": revision,
                     "recheck_trigger": "owner card or approval records show the protected wait has cleared",
                     "next_step": next_step.strip(), "parked_at": utcnow_naive().isoformat()}
     if parked >= 2:
@@ -1517,8 +1573,9 @@ def _reserve_wip(db, run, record, meta, revision, frontier):
     key = _wip_key(record, meta)
     item = db.get(LazyUsageWorkItem, (run.created_by, *key), populate_existing=True)
     if item and item.state == "parked":
-        current, current_revision = _wip_card(item, frontier)
-        if not current or _wip_wait_gate(current, item.repo_id, _LEDGER_APPROVALS) or (
+        current, body = _wip_card(item, frontier)
+        current_revision = card_revision(current, body)
+        if not current or _wip_wait_gate(current, item.repo_id, current_revision, _LEDGER_APPROVALS, body=body) or (
                 not record.get("fix_round_id") and current_revision != revision):
             return None, "protected_wait"
     if policy.cap and (item is None or item.state != "active"):
@@ -1618,13 +1675,16 @@ def _choose(frontier, run, plan=None):
     at_cap = cap and sum(state == "active" for state in states.values()) >= cap
     for record in ordered:
         try:
-            verdict = _assess(frontier, run, record)
+            meta, body = _contract(frontier, record)
+            revision = card_revision(meta, body) if _owner_gate_class_valid(meta) else None
+            _reopen_owner_approval(run, record["ref"], meta, body, revision)
+            verdict = _assess(frontier, run, record, snapshot=(meta, body))
         except Exception as exc:
             skipped[record["ref"]] = "assessment_" + type(exc).__name__
             continue
         key = _wip_key(record, verdict["meta"])
         state = states.get(key)
-        if state == "parked" and _wip_wait_gate(verdict["meta"], key[0], _LEDGER_APPROVALS):
+        if state == "parked" and _wip_wait_gate(meta, key[0], verdict["revision"], _LEDGER_APPROVALS, body=body):
             skipped[record["ref"]] = denials[record["ref"]] = "protected_wait"
             continue
         if verdict["ok"]:
@@ -2138,19 +2198,23 @@ def reconcile_task_status(checkpoint, view):
 
 
 def _card_meta(checkpoint, frontier):
-    """The task card's metadata wherever it now lives (its bucket changes when accepted)."""
+    return _card_snapshot(checkpoint, frontier)[0]
+
+
+def _card_snapshot(checkpoint, frontier):
+    """The task card wherever it now lives (its bucket changes when accepted)."""
     record = next((r for r in frontier["records"] if r["ref"] == checkpoint["task_ref"]), None)
     try:
         if record:
-            return _contract(frontier, record)[0]
+            return _contract(frontier, record)
         root = frontier["roots"].get(checkpoint["repo_id"])
         if root:
             _, _, name = portfolio.parse_ref(checkpoint["task_ref"])
             queue = portfolio.queue_path(root, Path(portfolio.LAYOUT[checkpoint["repo_id"]][0]))
-            return portfolio.split_card(portfolio.read_card(queue, "done", name))[0]
+            return portfolio.split_card(portfolio.read_card(queue, "done", name))
     except (OSError, ValueError, KeyError):
         pass
-    return {}
+    return {}, ""
 
 
 def _request_merge_evaluation(run, stage_id):
@@ -2689,9 +2753,8 @@ def _observe(db, run, child_id=None):
             if cp.get("dispatch_approval_required"):
                 new_debts.append({**base, "gate": "owner_approval",
                                   "scope_sha256": cp.get("dispatch_approval_scope"),
-                                  "next_action": "owner records an `approval` block in the task card (status: approved, "
-                                                 "approved_by, approved_at, scope_sha256 as listed) once the "
-                                                 "reconnaissance evidence justifies lifting the approval gate"})
+                                  "next_action": "owner records approval for the current card revision if justified by the "
+                                                 "reconnaissance evidence"})
         else:
             new_debts.append({**base, "gate": "owner_acceptance",
                               "next_action": "owner_acceptance_and_required_independent_verification"})
@@ -3260,11 +3323,10 @@ def advance(db, run_id):
         fix = _fix_dispatch_evidence(db, run, judge_id) if judge_id else None
         if judge_id and fix is None:
             return _defer_fix_dispatch(db, run, record["ref"], revision, "fix_round_evidence_unavailable")
-        refresh_owner_ledger(db, run.created_by)            # the ledger as it is NOW, not as it was at the top of this advance
-        if (meta.get("approval_required") is True and kind in ("implementation", "evidence")      # the classes an approval unlocks
-                and not _approval_valid(meta, record["repo_id"])):
+        needs_approval = meta.get("approval_required") is True and kind in ("implementation", "evidence")
+        if needs_approval and not _dispatch_approval_current(db, run, frontier, record, revision):
             _checkpoint(run, phase="idle")
-            return _park(db, run, "approval withdrawn before dispatch; recheck")
+            return _park(db, run, "approval withdrawn or card changed before dispatch; recheck")
         wip_item, denial = _reserve_wip(db, run, record, meta, revision, frontier)
         if denial:
             _checkpoint(run, phase="idle",
@@ -3369,6 +3431,10 @@ def advance(db, run_id):
             return _park(db, run, "provider usage window: " + block["why"], recheck_seconds=USAGE_RECHECK_SECONDS)
         if (run.checkpoint or {}).get("usage_block"):
             _checkpoint(run, usage_block=None)
+        if needs_approval and not _dispatch_approval_current(db, run, frontier, record, revision):
+            _checkpoint(run, phase="idle")
+            _release_owned_lease(db, run)
+            return _park(db, run, "approval withdrawn or card changed before dispatch; recheck")
         execution_id = str(uuid.uuid4())
         if fix:
             row = db.get(RoutingDecision, judge_id)

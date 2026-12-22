@@ -1042,8 +1042,9 @@ def _digest_text(facts: dict, items: list) -> tuple:
 def cycle(owner: str, *, gather: Callable, author: Callable, parse: Callable, apply: Callable,
           digest_facts: Callable, state_path: Optional[Path] = None, channel_path: Optional[Path] = None,
           clock: Optional[Callable] = None, transport: Optional[dict] = None,
-          review: Optional[Callable] = None) -> str:
+          review: Optional[Callable] = None, bind_reply_id: bool = False) -> str:
     """One pass: read replies, act on them, refresh the waiting items, send at most one interrupt and the digest.
+    When `bind_reply_id` is set, `apply` receives the broker confirmation identity as `message_id`.
     Never raises. `transport` may replace {"send", "fetch"} (tests)."""
     clock = clock or time.time
     state_path = state_path or STATE_PATH
@@ -1067,7 +1068,8 @@ def cycle(owner: str, *, gather: Callable, author: Callable, parse: Callable, ap
             return status
         if channel["owner"] != owner:
             return "owner_changed"
-        return _cycle_locked(owner, channel, state_path, clock, gather, author, parse, apply, digest_facts, send_fn, fetch_fn, delete_fn, review)
+        return _cycle_locked(owner, channel, state_path, clock, gather, author, parse, apply, digest_facts,
+                             send_fn, fetch_fn, delete_fn, review, bind_reply_id=bind_reply_id)
     except Exception as exc:
         log.warning("owner inbox failed: %s", type(exc).__name__)
         return "error"
@@ -1101,7 +1103,8 @@ def _say(channel, send_fn, state: dict, now_ts: float, text, health: Optional[di
     return delivered and clean
 
 
-def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, apply, digest_facts, send_fn, fetch_fn, delete_fn, review=None) -> str:
+def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, apply, digest_facts, send_fn, fetch_fn,
+                  delete_fn, review=None, *, bind_reply_id=False) -> str:
     now_ts = clock()
     state = _read_state(state_path)
     if state["owner"] != owner or state["channel"] != channel["fingerprint"]:
@@ -1151,12 +1154,15 @@ def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, appl
             _retire(state, item)
             if state.get("echo") and state["echo"].get("item") == key:
                 state["echo"] = None
-        elif key in candidates and item["state"] in ("queued", "open", "answered") and candidates[key].get("fp") != item.get("fp"):
-            # The card changed since this was seen (even if its scope digest did not): what the owner saw is no longer what
-            # would be approved. An answer rejected as stale can already be marked answered when this revision is seen.
-            # Queue the fresh request and clear any open confirmation.
+        elif key in candidates and (
+            (item["state"] in ("queued", "open", "answered") and candidates[key].get("fp") != item.get("fp"))
+            or (item["kind"] == "approval" and candidates[key].get("task_revision")
+                and candidates[key].get("opened_at") != item.get("opened_at"))
+        ):
+            # A new revision or reopened debt needs its own question and confirmation.
             _retire(state, item)
-            item.update(label=None, state="queued", seen_at=now_ts, fp=candidates[key].get("fp"), sent_at=None, name=None, ask=None, detail=None, retry_at=None,
+            item.update(label=None, state="queued", seen_at=now_ts, fp=candidates[key].get("fp"), sent_at=None, name=None,
+                        ask=None, detail=None, retry_at=None, opened_at=candidates[key].get("opened_at"),
                         card_line=plain(candidates[key].get("card_line") or candidates[key].get("title") or "", 90))
             if state.get("echo") and state["echo"].get("item") == key:
                 state["echo"] = None
@@ -1208,13 +1214,22 @@ def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, appl
         topic = message.get("topic")
         hidden = {k for k, i in state["items"].items() if i.get("state") == "open" and topic and i.get("topic") and i["topic"] != topic}
         view = {**state, "items": {k: v for k, v in state["items"].items() if k not in hidden}} if hidden else state
+
+        def apply_reply(do, *, batch=False):
+            evidence = original + str(do["item"]) if batch else original
+            digest = hashlib.sha256(evidence.encode()).hexdigest()[:16]
+            # Single confirmations consume the broker message. A batch has one
+            # independent decision per item, including after a partial commit.
+            message_id = json.dumps([message["id"], do["item"]]) if batch else message["id"]
+            return apply(do, view["items"], digest, **({"message_id": message_id} if bind_reply_id else {}))
+
         try:
             multi = _multi(text, [i for i in view["items"].values() if i.get("state") == "open"], message["time"])
             if multi is not None:
                 state["echo"] = view["echo"] = None         # like any other message, it ends a pending confirmation (also in the copy taken for this topic)
                 notes, ids, all_ok = [], [], True
                 for do in multi["dos"]:
-                    note, status_m = apply(do, view["items"], hashlib.sha256((original + str(do["item"])).encode()).hexdigest()[:16])
+                    note, status_m = apply_reply(do, batch=True)
                     notes.append(f"{view['items'][do['item']].get('label')}: {plain(note, 24)}" if note else "")
                     if status_m in ("done", "stale"):
                         _after_action(do, state, now_ts)
@@ -1234,7 +1249,7 @@ def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, appl
             say = result["say"]
             apply_status = None
             if result["do"] is not None:
-                ack, status = apply(result["do"], view["items"], hashlib.sha256(original.encode()).hexdigest()[:16])     # a hidden request cannot be actioned
+                ack, status = apply_reply(result["do"])
                 say = ack or say
                 apply_status = status
                 if status in ("done", "stale"):

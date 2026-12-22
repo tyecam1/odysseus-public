@@ -91,6 +91,14 @@ def test_the_displayed_protection_uses_the_same_card_snapshot_as_the_revision(db
     assert next(revisions)[1] == "Changed"
 
 
+@pytest.mark.parametrize("gate", [0, False, None, ["security"], {0: "security", "class": "security"}])
+def test_scan_rejects_a_non_string_owner_gate_class(db, frontier, monkeypatch, gate):  # noqa: F811
+    add, _ = frontier
+    gated(add, owner_gate_class=gate)
+    monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: [debt()])
+    assert glue.gather(OWNER) == []
+
+
 def test_while_the_advisor_worker_is_not_shipped_nobody_is_asked_to_delegate_and_unclassified_cards_stay_on_the_phone(db, frontier, monkeypatch):  # noqa: F811
     add, _ = frontier
     gated(add, risk_level="medium", executor="claude_subscription")
@@ -179,13 +187,40 @@ def confirm(item, **over):
 
 def test_a_confirmed_approval_is_bound_to_the_current_scope(db, frontier, monkeypatch):  # noqa: F811
     add, _ = frontier
-    record, meta = gated(add)
+    record, meta = gated(add, owner_gate_class="security")
     monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: [debt()])
     item = item_for(record, meta)
     text, status = glue.apply_factory(OWNER)(confirm(item), {item["id"]: item}, "d1")
     assert status == "done" and "Approved" in text
     assert ledger.approved_scopes(db, OWNER) == {("odysseus", "g", rt.approval_scope(meta))}
-    assert ledger.listing(db, OWNER)[0]["via"] == "phone-reply"
+    row = ledger.listing(db, OWNER)[0]
+    assert row["via"] == "phone-reply"
+    assert row["card_revision"] == item["fp"]
+    assert row["owner_gate_class"] == "security"
+
+
+@pytest.mark.parametrize("change_gate", [False, True], ids=["body", "protection-class"])
+def test_a_changed_card_needs_a_new_phone_approval(db, frontier, monkeypatch, change_gate):  # noqa: F811
+    add, _ = frontier
+    record, meta = gated(add, owner_gate_class="none")
+    monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: [debt()])
+    item = item_for(record, meta)
+    apply = glue.apply_factory(OWNER)
+    assert apply(confirm(item), {item["id"]: item}, "original")[1] == "done"
+    assert glue.gather(OWNER) == []
+    _, body = rt._contract(rt.refresh_frontier(["odysseus"]), record)
+    changed = {**meta, "owner_gate_class": "security"} if change_gate else meta
+    body = body if change_gate else body + "\nAnother condition applies.\n"
+    monkeypatch.setattr(rt, "_contract", lambda *args: (changed, body))
+    glue._cache["value"] = None
+    [candidate] = glue.gather(OWNER)
+    assert candidate["scope"] == item["scope"] and candidate["fp"] != item["fp"]
+    old, = ledger.listing(db, OWNER)
+    assert old["status"] == "revoked"
+    assert apply(confirm(item), {item["id"]: item}, "old")[1] == "stale"
+    new_item = {**item, "fp": candidate["fp"]}
+    assert apply(confirm(new_item), {item["id"]: new_item}, "fresh")[1] == "done"
+    assert glue.gather(OWNER) == []
 
 
 def test_a_card_made_protected_after_display_cannot_use_the_old_reply(db, frontier, monkeypatch):  # noqa: F811
@@ -255,6 +290,23 @@ def test_a_replayed_reply_cannot_record_a_second_outcome_after_the_first_commit(
     assert len(decisions) == 1
     assert decisions[0]["kind"] == "approval"
     assert ledger.approved_scopes(db, OWNER) == {("odysseus", "g", item["scope"])}
+
+
+def test_revocation_cannot_replay_a_consumed_confirmation(db, frontier, monkeypatch):  # noqa: F811
+    add, _ = frontier
+    record, meta = gated(add)
+    monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: [debt()])
+    item = item_for(record, meta)
+    items = {item["id"]: item}
+    apply = glue.apply_factory(OWNER)
+    assert apply(confirm(item), items, "yes digest", message_id="broker-1")[1] == "done"
+    decision, = ledger.listing(db, OWNER)
+    assert ledger.revoke(db, decision["id"], OWNER)
+
+    restarted = glue.apply_factory(OWNER)
+    assert restarted(confirm(item), items, "yes digest", message_id="broker-1")[1] == "ignored"
+    assert ledger.approved_cards(db, OWNER) == frozenset()
+    assert restarted(confirm(item), items, "yes digest", message_id="broker-2")[1] == "done"
 
 
 def test_decline_defer_and_the_delegation_switch_are_written(db, frontier, monkeypatch):  # noqa: F811
@@ -332,7 +384,7 @@ def test_the_digests_open_count_is_every_waiting_gate_not_just_what_reaches_the_
 
 
 @pytest.mark.parametrize("cls", ["money", "credential", "external_write", "other_people", "destructive", "security",
-                                 "contract_conflict", "physical_labour", "mony", "Money", "anything-else", "", 0])
+                                 "contract_conflict", "physical_labour", "mony", "Money", "anything-else", ""])
 def test_an_explicit_or_unrecognised_gate_class_never_reaches_the_advisor(db, frontier, monkeypatch, cls):  # noqa: F811
     add, _ = frontier
     gated(add, risk_level="medium", executor="claude_subscription", owner_gate_class=cls)      # floor-eligible, delegated, NOT escalated

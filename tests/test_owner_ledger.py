@@ -126,79 +126,164 @@ def gated(add, **meta):
     return record, card
 
 
+def revision_for(record, card):
+    _, body = rt._contract(rt.refresh_frontier([record["repo_id"]]), record)
+    return rt.card_revision(card, body)
+
+
+def put_card(db, record, card, **over):
+    return put(db, **{"task_ref": record["ref"], "task_id": card["task_id"], "scope_sha256": rt.approval_scope(card),
+                      "card_revision": revision_for(record, card), "owner_gate_class": card.get("owner_gate_class"), **over})
+
+
 def test_ledger_approval_lifts_the_gate_for_that_exact_scope(db, frontier, monkeypatch):
     add, _ = frontier
     record, card = gated(add)
+    revision = revision_for(record, card)
     monkeypatch.setattr(rt, "_LEDGER_APPROVALS", frozenset())
-    assert rt._classify(record, card) == "reconnaissance"
-    scope = rt.approval_scope(card)
-    put(db, task_id="g", scope_sha256=scope)
+    assert rt._classify(record, card, revision) == "reconnaissance"
+    put_card(db, record, card)
     rt.refresh_owner_ledger(db, "operator")
-    assert rt._classify(record, card) == "implementation"
+    assert rt._classify(record, card, revision) == "implementation"
 
 
 def test_a_changed_scope_invalidates_the_ledger_approval(db, frontier):
     add, _ = frontier
     record, card = gated(add)
+    revision = revision_for(record, card)
+    put_card(db, record, card)
+    rt.refresh_owner_ledger(db, "operator")
+    assert rt._classify(record, card, revision) == "implementation"
+    widened = {**card, "allowed_paths": ["src/**", "routes/**"]}
+    assert rt._classify(record, widened, revision) == "reconnaissance"
+
+
+def test_a_legacy_scope_only_approval_cannot_lift_a_card_gate(db, frontier):
+    add, _ = frontier
+    record, card = gated(add, owner_gate_class="security")
     put(db, task_id="g", scope_sha256=rt.approval_scope(card))
     rt.refresh_owner_ledger(db, "operator")
-    assert rt._classify(record, card) == "implementation"
-    widened = {**card, "allowed_paths": ["src/**", "routes/**"]}
-    assert rt._classify(record, widened) == "reconnaissance"
+    assert rt._classify(record, card, revision_for(record, card)) == "reconnaissance"
+
+
+@pytest.mark.parametrize("change", ["legacy", "body", "gate", "stored-class"])
+def test_a_stale_approval_is_retired_and_only_one_current_debt_is_opened(db, frontier, monkeypatch, change):
+    from src import owner_inbox_runtime as inbox
+
+    add, records = frontier
+    record, card = gated(add, owner_gate_class="security")
+    ref = record["ref"]
+    old_revision = revision_for(record, card)
+    row_id = put_card(db, record, card, card_revision=None if change == "legacy" else old_revision,
+                      owner_gate_class="none" if change == "stored-class" else card["owner_gate_class"])
+    if change == "gate":
+        records.clear()
+        gated(add, owner_gate_class="none")
+    if change == "body":
+        snapshot = rt.refresh_frontier(["odysseus"])
+        path = snapshot["roots"]["odysseus"] / rt.portfolio.LAYOUT["odysseus"][0] / "ready/g.md"
+        original = path.read_text()
+        path.write_text(original + "\nThe goal changed.\n")
+    run_id = rt.activate_run(db, "operator", ["odysseus"], {})["id"]
+    monkeypatch.setattr(inbox, "_cache", {"at": 0.0, "value": None, "owner": None})
+    monkeypatch.setattr(rt.estate_router, "run_task", lambda *a, **k: pytest.fail("approval is owed"))
+    first = rt.advance(db, run_id)
+    debt, = [d for d in first["owed_reviews"] if d["gate"] == "owner_approval"]
+    current, body = rt._contract(rt.refresh_frontier(["odysseus"]), record)
+    assert debt["task_revision"] == rt.card_revision(current, body)
+    assert db.get(RoutingDecision, row_id, populate_existing=True).status == "revoked"
+    assert [candidate["fp"] for candidate in inbox.gather("operator")] == [debt["task_revision"]]
+
+    if change == "gate":
+        records.clear()
+        gated(add, owner_gate_class="security")
+    elif change == "body":
+        path.write_text(original)
+    if first["state"] == "paused":
+        rt.resume_run(db, run_id, "operator")
+    again = rt.advance(db, run_id)
+    returned, = [d for d in again["owed_reviews"] if d["gate"] == "owner_approval"]
+    assert returned["task_revision"] == old_revision
+    assert ledger.approved_cards(db, "operator") == frozenset()
+
+
+def test_embedded_approval_binds_the_card_without_its_approval_block(db, frontier):
+    add, _ = frontier
+    record, card = gated(add, owner_gate_class="security")
+    _, body = rt._contract(rt.refresh_frontier(["odysseus"]), record)
+    approval = {"status": "approved", "approved_by": "operator", "approved_at": "2026-12-22T00:00:00Z",
+                "scope_sha256": rt.approval_scope(card)}
+    assert not rt._approval_valid({**card, "approval": approval}, body=body)
+    approval.update(card_revision=rt.card_revision(card, body), owner_gate_class="security")
+    approved = {**card, "approval": approval}
+    assert rt._approval_valid(approved, body=body)
+    assert rt._classify(record, approved, rt.card_revision(approved, body), body=body) == "implementation"
+    assert not rt._approval_valid(approved, body=body + "changed")
+    assert not rt._approval_valid({**approved, "owner_gate_class": None}, body=body)
+
+
+def test_gate_class_must_match_even_when_the_revision_matches(db, frontier):
+    add, _ = frontier
+    record, card = gated(add, owner_gate_class="security")
+    put_card(db, record, card, owner_gate_class="none")
+    rt.refresh_owner_ledger(db, "operator")
+    assert rt._classify(record, card, revision_for(record, card)) == "reconnaissance"
 
 
 def test_an_approval_for_another_task_or_owner_does_not_apply(db, frontier):
     add, _ = frontier
     record, card = gated(add)
-    scope = rt.approval_scope(card)
-    put(db, task_id="other", scope_sha256=scope)
-    put(db, owner="someone-else", task_id="g", scope_sha256=scope)
+    put_card(db, record, card, task_id="other")
+    put_card(db, record, card, owner="someone-else")
     rt.refresh_owner_ledger(db, "operator")
-    assert rt._classify(record, card) == "reconnaissance"
+    assert rt._classify(record, card, revision_for(record, card)) == "reconnaissance"
 
 
 def test_a_revoked_or_declined_approval_stops_applying(db, frontier):
     add, _ = frontier
     record, card = gated(add)
-    row_id = put(db, task_id="g", scope_sha256=rt.approval_scope(card))
+    revision = revision_for(record, card)
+    row_id = put_card(db, record, card)
     rt.refresh_owner_ledger(db, "operator")
-    assert rt._classify(record, card) == "implementation"
+    assert rt._classify(record, card, revision) == "implementation"
     ledger.revoke(db, row_id, "operator")
     rt.refresh_owner_ledger(db, "operator")
-    assert rt._classify(record, card) == "reconnaissance"
+    assert rt._classify(record, card, revision) == "reconnaissance"
 
 
 def test_an_unreadable_ledger_honours_nothing(db, frontier, monkeypatch):
     add, _ = frontier
     record, card = gated(add)
-    put(db, task_id="g", scope_sha256=rt.approval_scope(card))
+    revision = revision_for(record, card)
+    put_card(db, record, card)
     rt.refresh_owner_ledger(db, "operator")
-    assert rt._classify(record, card) == "implementation"
-    monkeypatch.setattr(ledger, "approved_scopes", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down")))
+    assert rt._classify(record, card, revision) == "implementation"
+    monkeypatch.setattr(ledger, "approved_cards", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down")))
     rt.refresh_owner_ledger(db, "operator")
-    assert rt._classify(record, card) == "reconnaissance"
+    assert rt._classify(record, card, revision) == "reconnaissance"
 
 
 def test_advance_refreshes_the_ledger_for_the_runs_owner(db, frontier, monkeypatch):
     add, _ = frontier
     record, card = gated(add)
-    put(db, owner="operator", task_id="g", scope_sha256=rt.approval_scope(card))
+    put_card(db, record, card)
     monkeypatch.setattr(rt, "_LEDGER_APPROVALS", frozenset())
     run_id = rt.activate_run(db, "operator", ["odysseus"], {})["id"]
     rt.pause_run(db, run_id, "operator")                    # advance refreshes first, then respects the pause: nothing dispatches
     rt.advance(db, run_id)
-    assert ("odysseus", "g", rt.approval_scope(card)) in rt._LEDGER_APPROVALS
+    assert rt._approval_valid(card, "odysseus", revision_for(record, card))
 
 
 def test_the_same_task_id_in_another_repository_is_another_card(db, frontier):  # noqa: F811
     add, _ = frontier
     record, card = gated(add)
-    put(db, task_ref="misumi:ready/g.md", task_id="g", scope_sha256=rt.approval_scope(card))     # approved in ANOTHER repo
+    revision = revision_for(record, card)
+    put_card(db, record, card, task_ref="misumi:ready/g.md")
     rt.refresh_owner_ledger(db, "operator")
-    assert rt._classify(record, card) == "reconnaissance"
-    put(db, task_ref="odysseus:ready/g.md", task_id="g", scope_sha256=rt.approval_scope(card))
+    assert rt._classify(record, card, revision) == "reconnaissance"
+    put_card(db, record, card)
     rt.refresh_owner_ledger(db, "operator")
-    assert rt._classify(record, card) == "implementation"
+    assert rt._classify(record, card, revision) == "implementation"
     # deciding one repository's card does not supersede the other's
     assert ledger.approved_scopes(db, "operator") == {("misumi", "g", rt.approval_scope(card)), ("odysseus", "g", rt.approval_scope(card))}
 
@@ -255,9 +340,9 @@ def test_an_approval_after_reconnaissance_is_not_blocked_as_already_attempted(db
 def test_a_withdrawn_approval_stops_a_selected_dispatch(db, frontier, monkeypatch):  # noqa: F811
     add, _ = frontier
     record, card = gated(add)
-    row_id = put(db, task_id="g", task_ref=record["ref"], scope_sha256=rt.approval_scope(card))
+    row_id = put_card(db, record, card)
     rt.refresh_owner_ledger(db, "operator")
-    assert rt._classify(record, card) == "implementation"
+    assert rt._classify(record, card, revision_for(record, card)) == "implementation"
     chosen_then_revoked = rt._choose
     def revoke_after_choice(*a, **k):
         out = chosen_then_revoked(*a, **k)
