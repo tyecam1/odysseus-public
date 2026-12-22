@@ -43,8 +43,8 @@ inputs:
   - src/lazy_usage_runtime.py
   - src/owner_inbox_runtime.py
 outputs:
-  - one function that says whether a card waits for the owner, for Opus, or for nobody
-  - tests for every class and for the cards that stay blocked
+  - one function that says whether a card waits for the owner, for Opus, for nobody, or is malformed
+  - tests through `advance` for every class and for the cards that stay blocked
   - result document at result_path
 result_path: docs/runtime-work-packages/2026-12-22-ask-the-owner-only-for-named-reasons.md
 handoff_model: independent-qualified-provider
@@ -63,27 +63,37 @@ settle. After this change only a card with a recognised `owner_gate_class` reach
 
 ## What exists
 
-- `WIP_PROTECTED_GATES` in `src/lazy_usage_runtime.py` lists the recognised classes. `_classify`, `evaluate`,
-  `_approval_valid`, `_reopen_owner_approval` and `_dispatch_approval_current` read `approval_required`.
-- `advisor_floor` in `src/owner_inbox_runtime.py` already recognises a card that can write only documents, tests, evals
-  and review drafts. `src/owner_inbox_runtime.py` turns `owner_approval` debts into phone messages.
+In `src/lazy_usage_runtime.py`:
+
+- `_classify`, `_assess`, `_approval_valid`, `_reopen_owner_approval`, `_approval_gate_added` and
+  `_dispatch_approval_current` read `approval_required`. `advance` checks it again before a dispatch.
+- `_recent_blocker` and `_resolve_met_debts` know the debt gate `owner_approval`. A reconnaissance also records that debt.
+- `WIP_PROTECTED_GATES` there and `OWNER_GATE_CLASSES` in `agentic_context.py` hold the class names in use, `none` among
+  them. A class that is text but unknown goes to the owner today. A class that is not text blocks the card.
+
+In `src/owner_inbox_runtime.py`: `advisor_floor` recognises a card that can write only documents, tests, evals and review
+drafts, and `owner_approval` debts become phone messages.
 
 ## Plan
 
 0. Confirm the names above at HEAD. If one is gone, stop and report.
-1. Add `owner_gate(meta)` beside `WIP_PROTECTED_GATES`. It returns `owner` when `approval_required` is true and the class
-   is recognised; `invalid` when a class is present but unknown or not text (blocked, as a malformed class is today);
-   `opus` when `approval_required` is true and no class is given; otherwise `none`.
-2. `owner`: unchanged in every respect.
-3. `opus`: a card inside the advisor floor runs as if `approval_required` were false. Leave the risk label out of this one
-   test: a label is not a reason. `advisor_floor` itself keeps its present result for its other callers.
-4. `opus` outside the floor: not dispatched for writing. It records one debt with gate `opus_decision`, never
-   `owner_approval`, so nothing goes to the phone. An existing `owner_approval` debt for it is replaced, not duplicated.
-5. A valid approval that already exists (ledger or card block) still counts for both kinds.
-6. Add no other way to approve anything. Do not touch the owner ledger, the reply parser or the router.
-7. Tests: each class in `WIP_PROTECTED_GATES` still blocks and still asks; an unknown class blocks; a classless
-   drafts-only card starts, whatever its risk label; a classless card that can reach `src/` or `config/` does not start and
-   is not sent; an owner approval still unlocks its card; a card edited to gain a class after selection is not dispatched.
+1. Add `owner_gate(meta)`. When `approval_required` is not true it returns `none`. Otherwise: a class that is missing,
+   empty or the word `none` gives `opus`; any other text gives `owner`; anything that is not text gives `invalid`.
+2. `owner` and `invalid`: unchanged in every respect.
+3. `opus` inside the advisor floor: the card runs as if `approval_required` were false. For this one test leave the risk
+   label out, because a label is not a reason; `advisor_floor` keeps its present result for its other callers. Follow the
+   card through every place named above, `advance` and `_approval_gate_added` included, or the run parks on it.
+4. `opus` outside the floor: the card is not dispatched, for writing or for reconnaissance. It records one debt with gate
+   `opus_decision`, which replaces an `owner_approval` debt for the same card. `_recent_blocker` holds the card while that
+   debt is open and `_resolve_met_debts` clears it. The phone never shows it.
+5. Opus settles an `opus_decision` debt through the approval block that a card can already carry; the controller records
+   it. A valid approval of either source still unlocks a card of either kind. Add no other way to approve anything.
+6. Leave the owner ledger, the reply parser and the router alone.
+7. Tests, through `advance` where a dispatch is involved: every name in both lists except `none`, and one unknown name,
+   still block and still reach the owner; a malformed class blocks and is not sent; a classless drafts-only card starts whatever
+   its risk label; a classless card that can reach `src/` or `config/` neither starts nor is sent, on the first pass and
+   the second; an approval that already exists still unlocks its card and clears its debt; a card that gains a class after
+   selection is not dispatched.
 8. Run only the test files named in this card. The controller runs the full suite.
 
 ## Done when
@@ -92,7 +102,8 @@ The tests above pass, and the result document lists each function changed and wh
 
 ## Stops
 
-Stop and report if a recognised class would lose its owner gate anywhere, or if the change needs a file outside this card.
+- Stop and report if any class would lose its owner gate, or if the change needs a file outside this card.
+- The controller does not deploy the change until every ready card that needs the owner before it starts names a class.
 
 ## Later steps, each its own delivery
 
