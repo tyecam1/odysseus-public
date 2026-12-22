@@ -1,3 +1,11 @@
+---
+artifact_type: agent-task
+task_schema: agent-task/v2
+task_id: 2026-10-02-ci-gate-hygiene
+title: "CI gate hygiene: make red mean something again"
+status: done
+---
+
 # Task: CI gate hygiene — make red mean something again
 
 - **Id:** 2026-10-02-ci-gate-hygiene
