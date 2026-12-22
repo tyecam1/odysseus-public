@@ -575,6 +575,15 @@ def _approval_valid(meta, repo_id=None, revision=None, *, body=None, approvals=N
             and approval.get("card_revision") == card_revision({k: v for k, v in meta.items() if k != "approval"}, body))
 
 
+def _approval_gate_added(frontier, record):
+    """Whether a card selected without the approval gate has gained it, or can no longer be read."""
+    try:
+        meta, _body = _contract(frontier, record)
+    except (OSError, ValueError, KeyError):
+        return True
+    return meta.get("approval_required") is True
+
+
 def _dispatch_approval_current(db, run, frontier, record, revision):
     """Check the authoritative card again before admitting the selected work."""
     try:
@@ -795,8 +804,30 @@ def _execution_resolved(run, execution_id):
     return row.worktree_resolution in {"recovered", "finalized"}
 
 
+def _approval_could_unlock(run, task_ref, meta):
+    """Whether the owner's yes could start work on this card now.
+
+    Delivered work that still waits for its check, review or acceptance has nothing to approve, and neither has a card
+    being worked on. A NOT YET decision for the current delivery names a next step, which is something to approve."""
+    from sqlalchemy.orm import object_session
+    cp, key = run.checkpoint, _task_key(task_ref)
+    flying = ([child.context.get("task_ref") for child in _children(object_session(run), run)] if _concurrency(run) > 1
+              else [cp.get("task_ref")] if _pending(run) else [])
+    if any(ref and _task_key(ref) == key for ref in flying):
+        return False
+    if not any(_task_key(d.get("task_ref") or "?:?") == key and (_evidence_gap(d) or _debt_gate(d) == "owner_acceptance")
+               for d in cp.get("owed_reviews", [])):
+        return True
+    decision, delivery = meta.get("acceptance_decision"), (cp.get("ledger") or {}).get(task_ref) or {}
+    return (isinstance(decision, dict) and decision.get("outcome") == "not_yet"
+            and bool(decision.get("execution_id")) and decision["execution_id"] == delivery.get("execution_id"))
+
+
 def _reopen_owner_approval(run, task_ref, meta, body, revision):
-    """Keep one approval debt for a scope whose prior approval can no longer be used."""
+    """Keep one approval debt for a scope whose prior approval can no longer be used.
+
+    The old approval is retired at once, whatever else the card waits for. The question itself waits until a yes could
+    start something: the retired row makes a later pass open it."""
     if not meta.get("task_id"):
         return
     from sqlalchemy.orm import object_session
@@ -810,15 +841,17 @@ def _reopen_owner_approval(run, task_ref, meta, body, revision):
         return
     if (meta.get("approval_required") is not True or str(meta.get("status", "")).lower() in TASK_TERMINAL
             or revision is None
-            or _approval_valid(meta, body=body)):
+            or _approval_valid(meta, body=body) or not _approval_could_unlock(run, task_ref, meta)):
         return
     owed = run.checkpoint.get("owed_reviews", [])
     if any(_debt_gate(d) == "owner_approval" and d.get("task_ref") == task_ref and d.get("task_revision") == revision
            for d in owed):
         return
+    # A question that is still waiting keeps its age when the card is edited: a new one would be sent to the phone again.
+    waiting = next((d.get("opened_at") for d in owed if _debt_gate(d) == "owner_approval" and d.get("task_ref") == task_ref), None)
     _set_review_debts(run, [*owed, {"task_ref": task_ref, "task_id": task_id, "gate": "owner_approval",
                                   "task_revision": revision, "scope_sha256": scope,
-                                  "opened_at": utcnow_naive().isoformat(), "priority": meta.get("priority"),
+                                  "opened_at": waiting or utcnow_naive().isoformat(), "priority": meta.get("priority"),
                                   "next_action": "owner records approval for the current card revision"}])
 
 
@@ -3431,7 +3464,8 @@ def advance(db, run_id):
             return _park(db, run, "provider usage window: " + block["why"], recheck_seconds=USAGE_RECHECK_SECONDS)
         if (run.checkpoint or {}).get("usage_block"):
             _checkpoint(run, usage_block=None)
-        if needs_approval and not _dispatch_approval_current(db, run, frontier, record, revision):
+        if (not _dispatch_approval_current(db, run, frontier, record, revision) if needs_approval
+                else write and _approval_gate_added(frontier, record)):
             _checkpoint(run, phase="idle")
             _release_owned_lease(db, run)
             return _park(db, run, "approval withdrawn or card changed before dispatch; recheck")

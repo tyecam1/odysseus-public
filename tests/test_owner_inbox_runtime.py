@@ -223,6 +223,36 @@ def test_a_changed_card_needs_a_new_phone_approval(db, frontier, monkeypatch, ch
     assert glue.gather(OWNER) == []
 
 
+def test_a_postponed_question_comes_back_after_the_card_was_edited(db, frontier, monkeypatch):  # noqa: F811
+    """"Later" is the newest decision, so no run renews the debt: it keeps the revision from before the edit."""
+    from datetime import timedelta
+    add, _ = frontier
+    record, meta = gated(add)
+    before = rt.card_revision(meta, rt._contract(rt.refresh_frontier(["odysseus"]), record)[1])
+    waiting = debt(task_revision=before)
+    monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: [waiting])
+    ledger.record(db, owner=OWNER, kind="defer", task_ref=waiting["task_ref"], task_id="g", actor="owner", via="phone-reply",
+                  scope_sha256=rt.approval_scope(meta), defer_days=7)
+    record, meta = gated(add, notes="edited while postponed")
+    assert glue.gather(OWNER) == []
+    later = ledger._now() + timedelta(days=8)
+    monkeypatch.setattr(ledger, "_now", lambda: later)
+    glue._cache["value"] = None
+    [candidate] = glue.gather(OWNER)
+    assert candidate["fp"] != before and candidate["opened_at"] == waiting["opened_at"]
+    item = {**item_for(record, meta), "fp": candidate["fp"], "opened_at": candidate["opened_at"]}
+    assert glue.apply_factory(OWNER)(confirm(item), {item["id"]: item}, "yes", message_id="m1")[1] == "done"
+    assert {key[3] for key in ledger.approved_cards(db, OWNER)} == {candidate["fp"]}
+
+
+def test_the_running_worker_binds_replies_to_the_broker_message(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(glue.inbox, "cycle", lambda owner, **kwargs: seen.update(kwargs) or "ok")
+    monkeypatch.setattr(glue, "advisor_step", lambda owner: [])
+    glue.run_cycle(OWNER)
+    assert seen["bind_reply_id"] is True
+
+
 def test_a_card_made_protected_after_display_cannot_use_the_old_reply(db, frontier, monkeypatch):  # noqa: F811
     add, _ = frontier
     record, meta = gated(add, owner_gate_class="none")

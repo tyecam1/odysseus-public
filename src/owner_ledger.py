@@ -258,7 +258,8 @@ def retire_stale_approval(db, owner, repo, task_id, scope, revision, gate) -> bo
             if (same_scope and revision is not None and data.get("card_revision") == revision and "owner_gate_class" in data
                     and data["owner_gate_class"] == gate):
                 return False
-            db.query(RoutingDecision).filter_by(id=row.id, status="active").update({"status": "revoked"})
+            db.query(RoutingDecision).filter_by(id=row.id, status="active").update({
+                "status": "revoked", "escalation_reason": json.dumps({**data, "retired": "the card changed"})})
         return same_scope
     return False
 

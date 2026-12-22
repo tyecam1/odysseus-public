@@ -553,10 +553,10 @@ def test_one_malformed_card_does_not_starve_the_cards_after_it(db, queue, monkey
     good = queue.add("odysseus", "z-good", execution_mode="read-only")
     original = rt._assess
 
-    def flaky(frontier, run, record):
+    def flaky(frontier, run, record, **kwargs):
         if record["ref"] == bad:
             raise ValueError("malformed card")
-        return original(frontier, run, record)
+        return original(frontier, run, record, **kwargs)
 
     monkeypatch.setattr(rt, "_assess", flaky)
     seen = []

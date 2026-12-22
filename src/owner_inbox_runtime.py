@@ -171,8 +171,9 @@ def _scan(owner: str):
                 continue
             facts = card_facts(meta, body)
             needs_owner = ledger.retire_stale_approval(db, owner, *key, facts["fp"], gate)
-            if (debt.get("task_revision") not in (None, facts["fp"])
-                    or key in held or rt._approval_valid(meta, key[0], facts["fp"], body=body, approvals=approved)):
+            # The debt may name an older revision: a run updates it only when it next reaches the card. The question shown
+            # and the approval recorded both use the card as it is now.
+            if key in held or rt._approval_valid(meta, key[0], facts["fp"], body=body, approvals=approved):
                 continue
             if not needs_owner and owner_gate_tier(meta) == "advisor" and advisor_floor(meta):
                 floor_waiting += 1
@@ -384,7 +385,7 @@ def apply_factory(owner: str):
                 # A stale decline or defer can otherwise suppress a changed card.
                 still_owed = any(d.get("gate") == "owner_approval" and d.get("task_ref") == item["task_ref"]
                                  and (d.get("task_revision") is None or
-                                      (d["task_revision"] == item.get("fp") and d.get("opened_at") == item.get("opened_at")))
+                                      d.get("opened_at") == item.get("opened_at"))
                                  for d in rt.all_owed_reviews(db, owner))
                 try:
                     meta, body = rt._contract(_frontier(), {"ref": item["task_ref"]})

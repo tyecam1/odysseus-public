@@ -498,6 +498,87 @@ def test_a_delivered_gated_card_reopens_one_question_and_dispatches_only_the_app
 
 
 
+def _delivered_gated_card(db, frontier, monkeypatch):
+    """An approved card whose write has been delivered: (run, ref, execution id, edit)."""
+    from src import owner_ledger
+    add, records = frontier
+    ref = add("g", write=True, approval_required=True)["ref"]
+    worker = write_setup(db, monkeypatch)
+    run_id = activate(db)
+    meta, body = rt._contract(rt.refresh_frontier(["odysseus"]), records[0])
+    owner_ledger.record(db, owner="operator", kind="approval", task_ref=ref, task_id="g", actor="owner", via="phone-reply",
+                        scope_sha256=rt.approval_scope(meta), card_revision=rt.card_revision(meta, body), owner_gate_class=None)
+    execution_id = rt.advance(db, run_id)["checkpoint"]["in_flight_execution_id"]
+    worker.finalize_outcome["commit_sha"] = "a" * 40
+    worker.set_state(execution_id, "succeeded", result=read_result(usage={"paid_calls": 1, "tool_calls": 1}))
+    lane._apply_view(execution_id, worker._view(execution_id))
+    rt.advance(db, run_id)
+
+    def edit(**fields):
+        records.clear()
+        add("g", write=True, approval_required=True, **fields)
+        run = db.get(LazyUsageRun, run_id)
+        rt._resolve_met_debts(run, ref, rt.refresh_frontier(["odysseus"]))
+        db.commit()
+        return [d for d in run.checkpoint["owed_reviews"] if d["gate"] == "owner_approval"]
+
+    return db.get(LazyUsageRun, run_id), ref, execution_id, edit
+
+
+def test_evidence_on_delivered_work_asks_the_owner_nothing_until_a_next_step_exists(
+        db, frontier, monkeypatch, pending_increment):
+    from src import owner_ledger
+    _run, _ref, execution_id, edit = _delivered_gated_card(db, frontier, monkeypatch)
+    pending_increment["acceptance_decision"]["execution_id"] = execution_id
+    pending_increment["review_evidence"][1]["execution_id"] = execution_id
+    fields = {}
+    for step in ("verification_evidence", "review_evidence"):          # the controller records them one at a time
+        fields[step] = pending_increment[step]
+        assert edit(**fields) == []
+        assert owner_ledger.approved_cards(db, "operator") == frozenset()       # the old approval is retired all the same
+    other = {**pending_increment["acceptance_decision"], "execution_id": "an-earlier-delivery"}
+    assert edit(**fields, acceptance_decision=other) == []
+    asked, = edit(**fields, acceptance_decision=pending_increment["acceptance_decision"])
+    monkeypatch.setattr(rt, "utcnow_naive", lambda: datetime(2030, 1, 1))
+    again, = edit(**fields, acceptance_decision=pending_increment["acceptance_decision"])
+    assert again == asked                                              # later passes do not ask again
+
+
+def test_a_waiting_question_keeps_its_age_when_the_card_is_edited(db, frontier, monkeypatch, pending_increment):
+    _run, _ref, execution_id, edit = _delivered_gated_card(db, frontier, monkeypatch)
+    pending_increment["acceptance_decision"]["execution_id"] = execution_id
+    first, = edit(**pending_increment)
+    monkeypatch.setattr(rt, "utcnow_naive", lambda: datetime(2030, 1, 1))
+    second, = edit(**pending_increment, notes="a controller edit")
+    assert second["task_revision"] != first["task_revision"] and second["opened_at"] == first["opened_at"]
+
+
+def test_a_quota_failure_does_not_hide_the_question_for_unfinished_work(db, frontier):
+    add, _ = frontier
+    ref = add("g", write=True, approval_required=True)["ref"]
+    run = db.get(LazyUsageRun, activate(db))
+    rt._set_review_debts(run, [{"task_ref": ref, "gate": "verification", "error": "usage limit"}])
+    assert rt._approval_could_unlock(run, ref, {}) is True
+    rt._set_review_debts(run, [{"task_ref": ref, "gate": "verification", "evidence_gap": True}])
+    assert rt._approval_could_unlock(run, ref, {}) is False
+
+
+def test_a_card_that_gains_the_approval_gate_during_preparation_is_not_dispatched(db, frontier, monkeypatch):
+    add, records = frontier
+    add("g", write=True)
+    worker = write_setup(db, monkeypatch)
+
+    def preflight(units):
+        records.clear()
+        add("g", write=True, approval_required=True)
+        return {"ok": True}
+
+    monkeypatch.setattr(rt, "delegation_preflight", preflight)
+    view = rt.advance(db, activate(db))
+    assert view["state"] == "paused" and worker.verbs().count("start") == 0
+    assert db.query(ParkLease).one().status == "released"
+
+
 def _forget_delivery_sha(db, run_id, ref):
     run = db.get(LazyUsageRun, run_id)
     ledger = dict(run.checkpoint["ledger"])
