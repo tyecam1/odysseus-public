@@ -71,13 +71,13 @@ notes: "Never run or spend /ultrareview unless the operator explicitly authorize
 **Steps:**
 0. Check every symbol below against HEAD and list its callers with `git grep`.
 1. Remove the legacy `verified` fallback from `host_static_state`, and add a test that no host in `config/estate.yaml` uses `verified`.
-2. Move the remaining caller of `_codex_write_authority` (`src/delegation_preflight.py`) to the lease check in `src/estate_write_lane.py`, with tests showing it refuses the same cases. Then delete `_codex_write_authority`, `execute_codex_write` and `execute_codex_write_durable`, replacing their tests with worker-path equivalents.
-3. Make `host_id` required in `resolve_alias`. Callers that pass `current_host_id()` can pass `None`: test that this fails closed.
-4. Move `_ollama_model_live` and `experiment_priority_active` into `src/estate_worker.py` once only the worker uses them.
-5. Update "Normal use" and "Host re-entry" in the operating handbook.
+2. In `src/delegation_preflight.py`, replace `_codex_write_authority` with `_lease_authority` from `src/estate_write_lane.py` plus the three checks it lacks: `resolve_repo_path`, `worktree_ops.is_live_checkout_path` and `worktree_ops.verify_worktree`. Test that every case refused today is still refused. Then delete `_codex_write_authority`, `execute_codex_write` and `execute_codex_write_durable`, replacing their tests with worker-path equivalents.
+3. Make `host_id` required in `resolve_alias` and delete its `host_id is None` branch. Existing callers already guard against an unregistered host; test that an explicit `None` still returns `resolved: False`.
+4. Delete `_ollama_model_live`, which has no caller once step 3 is done (the worker uses `_ollama_inventory`). Move `experiment_priority_active` and `_EXPERIMENT_RESERVATION_PATH` into `src/estate_worker.py`.
+5. In the operating handbook, update "Normal use" (including removing the stale statement that park, release and heartbeat have no HTTP surface), "Host re-entry", and the `experiment_priority_active` location in "Experiment reservation".
 6. Record callers, tests and anything left open in `automation/review/multihost-stage9-cleanup/README.md`.
-**Done when:** no deleted name remains in `src/`, `routes/` or `scripts/` outside comments, and the full suite passes.
-**Stops:** if a step needs a path outside `allowed_paths`, or would weaken a write-authority check, leave that step undone and report it in the result file.
+**Done when:** no deleted name remains in `src/`, `routes/` or `scripts/` outside comments and docstrings, the full suite passes, and the Sol adjudication is recorded in the result file.
+**Stops:** do not change `_scope_violation` or worktree finalisation in `src/estate_worker.py`. If a step needs a path outside `allowed_paths`, or would weaken a write-authority check, leave that step undone and report it in the result file.
 
 ---
 

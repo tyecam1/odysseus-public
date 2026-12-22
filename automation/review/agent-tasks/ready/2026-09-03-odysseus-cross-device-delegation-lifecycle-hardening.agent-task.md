@@ -73,11 +73,11 @@ notes: "Do not solve this by extending timeouts, adding another task queue, or m
 **Already delivered, do not redo:** `am execution <id> --wait N` over `GET /api/estate/run/{id}`, and the separation of dispatch from observation (see the programme disposition below). Only required work item 5 and the session half of item 8 remain.
 **Steps:**
 0. Check the symbols below against HEAD. If the remainder is already delivered, write that in the result file and change no code.
-1. List every status a `LogicalSession` row can take in `scripts/agent` (`cmd_claude`, `_reconcile_stale_sessions`) and `src/estate_router.py` (`reconcile_stale_sessions`), and which of held, refused, disconnected and no-response has no bounded outcome today.
+1. List every status a `LogicalSession` row can take and where it is written: `cmd_claude` and `_reconcile_stale_sessions` in `scripts/agent`, and `reconcile_stale_sessions` in `src/estate_router.py`. At drafting these write only `failed`, and a row with a `claude_session_id` has no time bound. State which of held, refused, disconnected and no-response has no bounded outcome today.
 2. Add one failing test for each gap found.
 3. Fix each gap in the existing reconciliation functions. Do not add a table, queue, lease or background process.
 4. Test that a session's reachability never changes or stands in for `EstateExecution` state.
-5. Show the outcome in the existing session view of the laptop client.
+5. Return recent non-active outcomes from `active_logical_sessions` in `src/estate_router.py`, in a field separate from the active sessions, and show them in the laptop client's `where` command.
 6. Record the audit, the tests and anything left open in `automation/review/cross-device-session-outcomes/README.md`.
 **Done when:** each of the four cases has a passing test with a stated time bound, and the existing session and client tests still pass.
 **Stops:** a schema change in `core/database.py`, or any path outside `allowed_paths`, is reported in the result file and not made.
