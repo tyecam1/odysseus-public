@@ -2123,6 +2123,9 @@ _CLAUDE_WRITE_BRIEF = (
     "inside the worktree. Do not commit, push or switch branches: leave your changes uncommitted, and the backend checks "
     "their scope and commits them. `python` on PATH is the project's test environment. Finish by reporting what you "
     "changed, the tests you ran with their results, and anything you could not do.")
+_CLAUDE_WRITE_LIMIT = (
+    " This call ends after {} minutes, and work without your final report is not delivered. Run the tests that cover "
+    "your change, never the whole suite, even if the task asks for it: the controller runs that separately.")
 
 
 def _claude_write_path() -> str:
@@ -2200,6 +2203,23 @@ def _remove_stale_scratch(older_than: float = 86400.0) -> None:
             continue
 
 
+def _remove_sandbox_leftovers(worktree: Path, git_dir: Path, since: float) -> None:
+    """Delete the empty read-only files that the CLI's sandbox lays over absent protected paths while a command runs.
+    A killed CLI leaves them behind: in the worktree they stop recovery, and `config.lock` in the shared git directory
+    blocks every later change of the repository's configuration. Call it only when that CLI has ended. Git's own lock
+    is writable, so it is never taken for one of these."""
+    import os
+    import stat
+    for place in (*worktree.glob(".*"), git_dir / "config.lock"):
+        try:
+            found = place.lstat()
+            if (stat.S_ISREG(found.st_mode) and stat.S_IMODE(found.st_mode) == 0o444 and found.st_size == 0
+                    and found.st_uid == os.getuid() and found.st_mtime >= since):
+                place.unlink()
+        except OSError:
+            continue
+
+
 def _claude_write_failure(text: str, status=None) -> tuple[str, str]:
     """(error_code, bounded message) from the CLI's own error text. Never repeats that text: it can quote the task."""
     limit = re.search(r"hit your [\w' -]{0,40}limit|usage limit|quota (?:exhausted|exceeded)", text, re.I)
@@ -2236,7 +2256,7 @@ def _execute_claude_write(objective: str, *, cwd: str, timeout: float = 1800.0,
         return {**base, "ok": False, "executed": False, "error": health["reason"]}
     started = time.monotonic()
     result = {**base, "ok": False, "executed": False, "state": "failed", "exit_code": None}
-    scratch = None
+    scratch = launched = None
 
     def fail(code: str, error: str, **extra) -> dict:
         result.update(ok=False, error_code=code, error=error, latency_ms=int((time.monotonic() - started) * 1000), **extra)
@@ -2264,12 +2284,13 @@ def _execute_claude_write(objective: str, *, cwd: str, timeout: float = 1800.0,
         if not _claude_login_attested(launcher, lane_cwd, env, timeout):
             return fail("auth_failed", "Claude Code did not attest a first-party Claude subscription login")
         model = _claude_model_alias()
+        launched = time.time() - 1                         # file times can be coarser than the clock
         proc = _spawn_advisory_backend(
             [str(launcher), "--print", "--output-format", "json", "--model", model, "--effort", "high",
              "--permission-mode", "acceptEdits", "--tools", "Read,Edit,Write,Glob,Grep,Bash",
              "--setting-sources", "user", "--settings", json.dumps(_claude_write_settings(worktree, Path(git_dir), scratch)),
              "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--max-turns", "200", "--max-budget-usd", "15",
-             "--append-system-prompt", _CLAUDE_WRITE_BRIEF],
+             "--append-system-prompt", _CLAUDE_WRITE_BRIEF + _CLAUDE_WRITE_LIMIT.format(max(1, int(timeout // 60)))],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", start_new_session=True, cwd=str(worktree), env=env,
         )
@@ -2323,6 +2344,8 @@ def _execute_claude_write(objective: str, *, cwd: str, timeout: float = 1800.0,
     except (OSError, subprocess.SubprocessError) as exc:
         return fail("launcher_missing", f"claude write lane could not start: {type(exc).__name__}")
     finally:
+        if launched is not None and not result.get("cleanup_incomplete"):
+            _remove_sandbox_leftovers(worktree, Path(git_dir), launched)
         if scratch is not None:
             shutil.rmtree(scratch, ignore_errors=True)
         if health.get("outcome_id"):
