@@ -456,6 +456,90 @@ def test_a_followup_that_changed_nothing_still_belongs_to_its_delivery(db, front
     assert view["checkpoint"]["write_scope"]["allowed"] == ["src/nested/parser.py"]
 
 
+def _second_activation(db, run_id, ref, **entry):
+    """End the run and start another, with the ledger entry old enough for a retry."""
+    rt.stop_run(db, run_id, "operator")
+    run = db.get(LazyUsageRun, run_id)
+    old = (utcnow_naive() - timedelta(seconds=rt.FAILURE_RETRY_SECONDS + 60)).isoformat()
+    run.checkpoint = {**run.checkpoint, "ledger": {**run.checkpoint["ledger"], ref: {
+        **run.checkpoint["ledger"][ref], "at": old, **entry}}}
+    db.commit()
+    return activate(db)
+
+
+@pytest.mark.parametrize("error,outcome", [("the build broke", "failed"), ("usage limit reached; try again at 1:00am", "quota_parked"),
+                                           (None, "scope_violation")])
+def test_a_followup_that_failed_still_belongs_to_its_delivery(db, frontier, monkeypatch, pending_increment, error, outcome):
+    """A Claude writer ran out of usage on 2026-12-22; the retry would have been the whole delivered card."""
+    add, _ = frontier
+    ref = add(write=True, **pending_increment)["ref"]
+    worker = write_setup(db, monkeypatch)
+    run_id = activate(db)
+    record_pending_delivery(db, run_id, ref)
+    second = rt.advance(db, run_id)["checkpoint"]["in_flight_execution_id"]
+    delivered_at = db.get(LazyUsageRun, run_id).checkpoint["ledger"][ref]["at"]
+    if error:
+        worker.set_state(second, "failed", result={"ok": False, "error": error, "usage": {"paid_calls": 1, "tool_calls": 1}})
+    else:                                                    # the worker reverts the edits and finalises; no debt remains
+        worker.finalize_outcome = {"outcome": "finalized", "committed": False, "adopted": False, "commit_sha": worker.head,
+                                   "dirty_paths": [], "scope_violations": ["README.md"]}
+        worker.set_state(second, "succeeded", result=read_result(usage={"paid_calls": 1, "tool_calls": 1}))
+    lane._apply_view(second, worker._view(second))
+    rt.advance(db, run_id)
+    entry = db.get(LazyUsageRun, run_id).checkpoint["ledger"][ref]
+    assert entry["outcome"] == outcome and entry["stopped_execution_id"] == second
+    assert (entry["execution_id"], entry["delivery_sha"]) == ("first-delivery", "a" * 40)
+    assert entry["delivered_at"] == delivered_at             # a kept delivery does not look newer than it is
+    next_run = _second_activation(db, run_id, ref)
+    rt._set_review_debts(db.get(LazyUsageRun, next_run), [])         # the provider's reset has passed
+    db.commit()
+    view = rt.advance(db, next_run)
+    assert worker.verbs().count("start") == 2
+    assert view["checkpoint"]["write_scope"]["allowed"] == ["src/nested/parser.py"]
+
+
+@pytest.mark.parametrize("case", ["proved", "recovered", "unrecovered", "other_commit", "other_task", "not_finalised",
+                                  "next_step_already_committed", "unknown"])
+def test_a_lost_delivery_is_restored_only_from_its_stored_record(db, frontier, monkeypatch, pending_increment, case):
+    add, _ = frontier
+    ref = add(write=True, **pending_increment)["ref"]
+    worker = write_setup(db, monkeypatch)
+    run_id = activate(db)
+    record_pending_delivery(db, run_id, ref)
+    rt._set_review_debts(db.get(LazyUsageRun, run_id), [])
+    if case != "unknown":
+        db.add(EstateExecution(
+            id="first-delivery", submitted_at=utcnow_naive() - timedelta(hours=9),
+            objective=(f"Execute the owning task odysseus:ready/b.md (c) under x. It follows {ref} (c)." if case == "other_task"
+                       else f"Execute the owning task {ref} (c) under x."),
+            executor="codex-write", provider="codex", host_id=LAB, repo_id="odysseus", lifecycle_state="succeeded",
+            worktree_resolution="unresolved" if case == "not_finalised" else "finalized", result_json=json.dumps({"ok": True}),
+            finalization_json=json.dumps({"committed": True, "commit_sha": ("b" if case == "other_commit" else "a") * 40})))
+    if case == "next_step_already_committed":                # its own link was lost, and a card edit brought the old decision back
+        db.add(EstateExecution(
+            id="second-delivery", submitted_at=utcnow_naive() - timedelta(hours=5), objective=f"Execute the owning task {ref} (c) under x.",
+            executor="codex-write", provider="codex", host_id=LAB, repo_id="odysseus", lifecycle_state="succeeded",
+            worktree_resolution="finalized", result_json=json.dumps({"ok": True}),
+            finalization_json=json.dumps({"committed": True, "commit_sha": "d" * 40, "scope_violations": []})))
+    if case in {"recovered", "unrecovered"}:
+        db.add(EstateExecution(
+            id="lost-follow-up", submitted_at=utcnow_naive() - timedelta(hours=2), objective=f"Execute the owning task {ref} (c) under x.",
+            executor="codex-write", provider="codex", host_id=LAB, repo_id="odysseus", lifecycle_state="succeeded",
+            worktree_resolution="recovered" if case == "recovered" else "unresolved", result_json=json.dumps({"ok": True})))
+    db.commit()
+    next_run = _second_activation(db, run_id, ref, execution_id="lost-follow-up", delivery_sha=None,
+                                  outcome="finalize_failed" if case in {"recovered", "unrecovered"} else "failed")
+    view = rt.advance(db, next_run)
+    entry = view["checkpoint"]["ledger"][ref]
+    if case in {"proved", "recovered"}:
+        assert view["checkpoint"]["write_scope"]["allowed"] == ["src/nested/parser.py"]
+        assert worker.verbs().count("start") == 1
+        assert (entry["execution_id"], entry["stopped_execution_id"]) == ("first-delivery", "lost-follow-up")
+    else:
+        assert view["checkpoint"]["skipped"][ref] == "next_step_not_bound" and worker.verbs().count("start") == 0
+        assert entry["execution_id"] == "lost-follow-up"
+
+
 def test_an_old_stopped_followup_whose_delivery_binding_is_lost_stays_blocked(
         db, frontier, monkeypatch, pending_increment):
     add, records = frontier
