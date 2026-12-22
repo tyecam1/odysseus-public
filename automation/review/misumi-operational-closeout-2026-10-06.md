@@ -72,21 +72,11 @@ Not changed this session. Release directories and rollback are as in "Reading li
 
 ## 4. Backup and disaster recovery
 
-| Check | Result |
-| --- | --- |
-| Local encrypted backup | `age`-encrypted snapshot, three SQLite databases `integrity_check` ok, 81 members; task `Odysseus-Backup` (daily 02:30, S4U) registered and run once on demand (`LastTaskResult=0`). **No schedule-triggered run has happened yet** (first: 2026-10-07 02:30). |
-| Isolated restore | Restored into a scratch directory (220 transcript rows, uniqueness constraint rejects a duplicate), served by a scratch app instance on home. **Not demonstrated:** Fernet decryption of stored fields (no encrypted values found); the `Invalidate` drill. |
-| Off the production host | Yes: an identical ciphertext is in the laptop's personal OneDrive folder `MisumiBackups`. |
-| Integrity | The laptop copy's sha256 equals the manifest's `archive_sha256` equals the sha256 of the host's staging copy (`48f7b212...e5a5`, 4 587 666 bytes). |
-| Restore proof from the off-host copy | Decrypted with only the laptop identity, streamed (no plaintext written): plaintext sha256 equals the manifest's `plaintext_sha256`, 81 tar entries including `data/app.db`, `data/bbc/v1.db`, `data/scheduled_emails.db`. The earlier full application restore used the byte-identical host copy. |
-| Genuinely off-site / cloud arrival | **Unverified.** The OneDrive folder is locally hydrated and OneDrive-managed (reparse point, no cloud-only bits) but arrival on Microsoft's servers was not independently checked. Home's own OneDrive client remains signed out (sign-in is a credential only the user can enter), so its configured destination is local. |
-| Private identity custody | **One place only:** `C:\Users\tyeca\.aoteru-secrets\misumi-backup.age-identity.txt` on the laptop (never printed, committed or copied by this session; absent from OneDrive). No removable volume was attached, and the password-manager copy needs the user. Until both exist, loss of the laptop makes every snapshot undecryptable. |
-
-Conclusion, stated exactly: local encrypted backup and an isolated restore are proven; an off-host ciphertext is integrity- and decrypt-verified; **disaster recovery is NOT complete** (key escrow, cloud arrival, first scheduled run, deletion drill, field decryption outstanding).
+Local encrypted backup and an isolated restore are proven. **Disaster recovery is NOT complete.** The evidence and the open items are in the private misumi repository (`docs/audits/2026-10-06-home-host-security-posture.md`).
 
 ## 5. Security (home host)
 
-**Applied: nothing.** The posture was re-verified read-only and stage A was attempted once and denied (section 0). The assessment, the prepared steps with their rollback, and the open decisions are kept in the private misumi repository. Security is not complete.
+**Applied: nothing.** The posture was re-verified read-only and stage A was attempted once and denied (section 0). The assessment, the prepared steps with their rollback, and the open decisions are in the private misumi repository (`docs/audits/2026-10-06-home-host-security-posture.md`). Stage A does not depend on the other decisions. Security is not complete.
 
 ## 6. Kiosk and speech
 
@@ -158,7 +148,7 @@ None fabricated. Familiarity counters and collaboration affinity stay `nature-ga
 | Dimension | State |
 | --- | --- |
 | Software complete | **No.** #119 merged; #121, #122, #123 open with CI green at 20:47 BST (#120 too); carried Sol findings (household-wide persona state, style-in-JSON-prompt, support trust boundary) and the 1000-row silent export cap are open. |
-| Operational complete | **No.** Nothing deployed to home production; hardening not applied; worktrees not cleaned; backup custody and cloud arrival open; STT off. |
+| Operational complete | **No.** Nothing deployed to home production; hardening not applied; worktrees not cleaned; backup items open; STT off. |
 | Physical complete | **No.** Needs a person at the kiosk and a consent decision. |
 | Verification complete | **No.** Sol FAIL x5 (repairs partly done; round 2 above), Opus one pass, GLM unavailable, Sol #3 not run, -08b and older infrastructure not reviewed. |
 | Longitudinal complete | **No** (nature-gated). |
@@ -167,5 +157,5 @@ None fabricated. Familiarity counters and collaboration affinity stay `nature-ga
 
 1. Allow or run: merge #121, #122, #123 and #120; run `home_cutover.ps1`; run the stage-A hardening and its commit step; allow the lab worktree removal. (Or grant the classifier permission for those actions and say so.)
 2. Say whether ambient capture may resume (consent), then judge audibility, intended speaker, latency and voice fit at the kiosk.
-3. Copy the age identity into a password manager and an offline medium; sign the home OneDrive client in (or choose another off-site target).
+3. Complete the backup steps listed in the private record.
 4. Decide: whether free-text durable style instructions should auto-promote at all (the review loop suggests requiring the conversational yes/no in every case, which removes a whole class of findings); whether persona state is household-wide or per owner; whether to re-measure and change the support-to-lead prompt; the open security decisions in the private record.

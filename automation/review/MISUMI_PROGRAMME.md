@@ -49,10 +49,10 @@ Proven live earlier (-05): agent kill recovery, whole-service recovery, Ollama r
 Remaining and `household-gated` (need the real kiosk/room): output-device change, perceived latency and audibility, network loss as seen by the real kiosk box, reboot of the kiosk box itself. Deployment note: the host agent keeps old code in memory until restarted via its launcher (`-Stop`, then start).
 
 ### B3 security/console hardening - `approval-gated` and `credential-bound` (NOT applied; baselined 2026-10-06; see "Operational closeout")
-Not applied. The assessment, the prepared steps with their rollback, and the decisions that need the owner are kept in the private misumi repository.
+Not applied. Stage A can proceed on its own; the other items are separate owner decisions. The assessment, the prepared steps with their rollback, and those decisions are in the private misumi repository (`docs/audits/2026-10-06-home-host-security-posture.md`).
 
-### B4 backup + restore - local encrypted backup + isolated restore PROVEN (2026-10-06); `verification-debt` and `credential-bound`: key escrow, off-site arrival, first scheduled run, Invalidate drill, field decryption
-Proven: age-encrypted snapshot of the household data root, restored in isolation (220 transcript rows) and served by a scratch app; an off-host copy (laptop OneDrive folder) whose sha256 matches the manifest and the host copy and which decrypts with only the laptop identity (plaintext sha256 matches the manifest; 81 entries, three databases). NOT proven: the private identity exists in ONE place (loss of the laptop means no snapshot can be decrypted; the password-manager and offline copies need the user); cloud arrival of the OneDrive copy is unverified; home's own OneDrive client is signed out, so its destination folder is local only; the first schedule-triggered run is 2026-10-07 02:30 (the run so far was started on demand); the `Invalidate` drill and Fernet field decryption were not demonstrated. The installer defect (`$env:USERDOMAIN`) is fixed in open PR #121 and not yet verified over SSH. A backup without restore testing is incomplete: this one has the restore test, not the custody.
+### B4 backup + restore - local encrypted backup + isolated restore PROVEN (2026-10-06); open items remain (`verification-debt` and `credential-bound`)
+The evidence and the open items are in the private misumi repository (`docs/audits/2026-10-06-home-host-security-posture.md`). A backup without restore testing is incomplete: this one has the restore test, and is not yet complete as disaster recovery.
 
 ### B5 lab deployment - application fast-forwarded and healthy 2026-10-06, but it trails `dev` and carries none of the open PRs; residual estate classified, cleanup `approval-gated`
 The lab application was fast-forwarded from `d2fc0bac32` on 2026-10-06 (service restart works through a NOPASSWD sudo rule); its current head is read with `git -C /home/agent/projects/odysseus-aoteru rev-parse HEAD` (it trails `dev` by whatever merged since). Residual estate (classified in the closeout evidence): legacy `odysseus.service` on 127.0.0.1:7000 retained, `drm-remote-upkeep` failing closed because its committed allowlist is missing (a working safety control, owner decision), NFS/rpcbind listeners with no exports (retirement needs sudo), and 24 worktrees of which 17 are clean/merged/preserved remotely; their removal was DENIED by the tool-permission classifier and not done. The lab is therefore current as an application, not clean as an estate.
@@ -132,9 +132,9 @@ Labels used in this section: `consent-bound` = needs the household's consent bef
 | Sol-review repairs (#123) | - | **open PR, two rounds** (`awaiting-user-action`) | -10 signal hygiene, reserved turns, -12 owner/version binding and an atomic promotion check; the latest round has not been re-reviewed. |
 | B5 lab | operator-gated | **application `complete`; estate not clean** | See B5. Worktree removal denied. |
 | B6 memory policy v0.2 | operator-gated | **ratified; gaps open** | See B6. |
-| B4 backup/restore | operator-gated | **local encrypted + isolated restore proven; custody and off-site unproven** | See B4. |
+| B4 backup/restore | operator-gated | **local encrypted + isolated restore proven; open items remain** | See B4. |
 | B1 kiosk | household-gated | **human-judgement-required and consent-bound** | See B1. |
-| B3 security | operator-gated | **NOT applied** (`awaiting-user-action`) | See B3. |
+| B3 security | operator-gated | **NOT applied** (`awaiting-user-action` for stage A; the other items are separate owner decisions; sudo for lab) | See B3. |
 | D2 Sol | verification-debt | **ran; FAIL x5; repairs partly done; re-review pending** | See D2. |
 | D3 GLM | verification-debt | **model-lane-unavailable** | `unknown alias 'glm'`. |
 | D4 Opus | verification-debt | **one adversarial review done; full reviews and Sol #3 not** | See D4. |
