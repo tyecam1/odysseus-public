@@ -129,6 +129,52 @@ def test_a_spent_tranche_parks_for_the_advisor_then_continues_on_a_continue_verd
     assert view["counters"]["tokens_measured"] >= 4300 and view["usage"]["tokens_total"] >= 4300     # metered, not free
 
 
+def test_idle_development_reaches_advisor_as_proposals_without_adopting_or_dispatching(db, frontier, monkeypatch):
+    add, _ = frontier
+    add("gated", blocked_by="zotero-snapshot")
+    monkeypatch.setattr(rt.development, "pr_inventory", lambda *args: ("tyecam1/odysseus", []))
+    monkeypatch.setattr(estate_router, "run_task", lambda *args: pytest.fail("proposal was dispatched"))
+    fake = Advisor({**GOOD, "refinements": [hint(kind="lane_hint", target="glm-flash")]})
+    monkeypatch.setattr(estate_router, "execute_claude", fake)
+    run_id = start(db, advisor_checkpoints=2, max_paid_calls=4)
+
+    staged = rt.advance(db, run_id)
+    assert staged["checkpoint"]["next_action"] == "advisor_review" and fake.calls == []
+    reviewed = rt.advance(db, run_id)
+    (call,) = fake.calls
+    shown = json.loads(call["prompt"].split("\nPacket:\n", 1)[1])["development_proposals"]
+    assert [row["kind"] for row in shown] == ["zotero_snapshot", "retrospective"]
+    assert {row["disposition"] for row in shown} == {"proposed"}
+    review = db.query(RoutingDecision).filter_by(task_class=adv.REVIEW).one()
+    assert json.loads(review.escalation_reason)["development_proposals"] == shown
+    assert [item["status"] for item in adv.list_learnings(db, "operator")] == ["proposed"]
+    assert reviewed["counters"]["paid_calls"] == 1
+    assert reviewed["checkpoint"]["advisor"]["tranche_base"] == 0
+    assert reviewed["state"] == "paused"
+
+    row = row_of(db, run_id)
+    rt._checkpoint(row, recheck_at=(utcnow_naive() - timedelta(seconds=1)).isoformat())
+    db.commit()
+    assert rt.advance(db, run_id)["checkpoint"]["next_action"] == "event_recheck"
+    assert len(fake.calls) == 1
+
+
+def test_owner_work_preempts_idle_intake_before_any_advisor_spend(db, frontier, monkeypatch):
+    add, _ = frontier
+    add("gated", blocked_by="zotero-snapshot")
+    monkeypatch.setattr(rt.development, "pr_inventory", lambda *args: ("tyecam1/odysseus", []))
+    fake = Advisor()
+    monkeypatch.setattr(estate_router, "execute_claude", fake)
+    run_id = start(db, advisor_checkpoints=1, max_paid_calls=4)
+    assert rt.advance(db, run_id)["checkpoint"]["next_action"] == "advisor_review"
+
+    add("owner")
+    view = rt.advance(db, run_id)
+    assert view["state"] == "running" and view["checkpoint"]["next_action"] == "refresh_frontier"
+    assert view["checkpoint"]["development_proposals"] == [] and fake.calls == []
+    assert view["counters"]["paid_calls"] == 0
+
+
 def test_the_advisor_call_counts_against_the_absolute_paid_call_cap(db, paid, monkeypatch):  # noqa: F811
     run_id, fake = on(db, paid, monkeypatch, max_paid_calls_total=3)
     spend_a_tranche(db, run_id)

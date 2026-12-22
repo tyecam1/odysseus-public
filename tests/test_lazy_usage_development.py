@@ -161,6 +161,47 @@ def test_pr_provenance_uses_card_link_and_existing_estate_branch(tmp_path):
     assert dev.admission(REPO, inventory, warnings, {REPO: (SLUG, prs[1:])}.get) is None
 
 
+def test_unreadable_card_holds_development_when_an_open_pr_cannot_be_attributed(tmp_path):
+    card(tmp_path, "gated", "blocked", blocked_by="missing-work")
+    child = tmp_path / QUEUE / "ready" / "child.agent-task.md"
+    child.parent.mkdir(parents=True)
+    child.write_text("---\nself_generated: [\nlinked_pr: 3\n---\n", encoding="utf-8")
+    inventory, warnings = dev.snapshot({REPO: tmp_path})
+    prs = {REPO: (SLUG, [pr(1), pr(2), pr(3, labels=[])])}
+
+    assert any(entry.name == child.name and entry.error for entry in inventory)
+    candidates, refused = dev.plan(inventory, warnings, {}, {}, prs.get)
+    assert not candidates
+    assert set(refused.values()) == {"development_card_inventory_incomplete"}
+
+
+def test_proposal_identity_distinguishes_blockers_and_deduplicates_a_promoted_child(tmp_path):
+    ref = card(tmp_path, "gated", "blocked", blocked_by=["dependency-one", "dependency-two", "dependency-one"])
+    inventory, warnings = dev.snapshot({REPO: tmp_path})
+    prs = {REPO: (SLUG, [])}
+
+    def diagnostics(inventory, warnings):
+        proposals, _ = dev.plan(inventory, warnings, {}, {}, prs.get)
+        return [(p["citation"]["blocker"], p["id"]) for p in proposals if p["kind"] == "failure_diagnosis"]
+
+    original = diagnostics(inventory, warnings)
+    assert [blocker for blocker, _ in original] == ["dependency-one", "dependency-two"]
+    ids = dict(original)
+    assert len(set(ids.values())) == 2
+    (tmp_path / QUEUE / "ready").mkdir()
+    name = ref.split("/")[1]
+    (tmp_path / QUEUE / "blocked" / name).rename(tmp_path / QUEUE / "ready" / name)
+    assert diagnostics(*dev.snapshot({REPO: tmp_path})) == original
+
+    card(tmp_path, "promoted", "inbox", parent_task="gated", development_kind="failure_diagnosis",
+         development_proposal_id=ids["dependency-one"])
+    assert diagnostics(*dev.snapshot({REPO: tmp_path})) == [("dependency-two", ids["dependency-two"])]
+
+    legacy_id = "dev-" + sha256(f"{REPO}/gated/failure_diagnosis".encode()).hexdigest()[:16]
+    card(tmp_path, "legacy-child", "inbox", development_proposal_id=legacy_id)
+    assert diagnostics(*dev.snapshot({REPO: tmp_path})) == []
+
+
 def test_pr_inventory_reads_all_pages_and_fails_closed_on_bad_data(monkeypatch):
     def raw(number, labels):
         return {"number": number, "state": "open", "merged_at": None, "merge_commit_sha": None,
@@ -201,7 +242,8 @@ def test_live_advance_proposes_on_no_dispatch_and_owner_preempts_at_checkpoint(d
 
     run = rt._load(db, run_id)
     packet = advisor.build_packet(db, run)
-    assert packet["development_proposals"] == [{k: p[k] for k in ("id", "kind", "parent")}
+    assert packet["development_proposals"] == [{**{k: p[k] for k in ("id", "kind", "parent")},
+                                                "disposition": "proposed"}
                                                 for p in (candidate, retrospective)]
     generated = add("generated", priority="critical", development_proposal_id=candidate["id"])
     assert rt._choose(rt.refresh_frontier([REPO]), run)[0] == generated
