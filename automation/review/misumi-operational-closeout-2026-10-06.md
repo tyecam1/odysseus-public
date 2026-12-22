@@ -72,25 +72,11 @@ Not changed this session. Release directories and rollback are as in "Reading li
 
 ## 4. Backup and disaster recovery
 
-| Check | Result |
-| --- | --- |
-| Local encrypted backup | `age`-encrypted snapshot, three SQLite databases `integrity_check` ok, 81 members; task `Odysseus-Backup` (daily 02:30, S4U) registered and run once on demand (`LastTaskResult=0`). **No schedule-triggered run has happened yet** (first: 2026-10-07 02:30). |
-| Isolated restore | Restored into a scratch directory (220 transcript rows, uniqueness constraint rejects a duplicate), served by a scratch app instance on home. **Not demonstrated:** Fernet decryption of stored fields (no encrypted values found); the `Invalidate` drill. |
-| Off the production host | Yes: an identical ciphertext is in the laptop's personal OneDrive folder `MisumiBackups`. |
-| Integrity | The laptop copy's sha256 equals the manifest's `archive_sha256` equals the sha256 of the host's staging copy (`48f7b212...e5a5`, 4 587 666 bytes). |
-| Restore proof from the off-host copy | Decrypted with only the laptop identity, streamed (no plaintext written): plaintext sha256 equals the manifest's `plaintext_sha256`, 81 tar entries including `data/app.db`, `data/bbc/v1.db`, `data/scheduled_emails.db`. The earlier full application restore used the byte-identical host copy. |
-| Genuinely off-site / cloud arrival | **Unverified.** The OneDrive folder is locally hydrated and OneDrive-managed (reparse point, no cloud-only bits) but arrival on Microsoft's servers was not independently checked. Home's own OneDrive client remains signed out (sign-in is a credential only the user can enter), so its configured destination is local. |
-| Private identity custody | **One place only:** `C:\Users\tyeca\.aoteru-secrets\misumi-backup.age-identity.txt` on the laptop (never printed, committed or copied by this session; absent from OneDrive). No removable volume was attached, and the password-manager copy needs the user. Until both exist, loss of the laptop makes every snapshot undecryptable. |
-
-Conclusion, stated exactly: local encrypted backup and an isolated restore are proven; an off-host ciphertext is integrity- and decrypt-verified; **disaster recovery is NOT complete** (key escrow, cloud arrival, first scheduled run, deletion drill, field decryption outstanding).
+Local encrypted backup and an isolated restore are proven. **Disaster recovery is NOT complete.** The evidence and the open items are in the private misumi repository (`docs/audits/2026-10-06-home-host-security-posture.md`).
 
 ## 5. Security (home host)
 
-Read-only posture re-verified this evening: `sshd -T` effective `passwordauthentication yes` and `kbdinteractiveauthentication yes`; `administrators_authorized_keys` has 4 entries (one restricted with a `command=`) and the user's own `authorized_keys` 4; local account `User` (an administrator) has `PasswordRequired False`; `sshuser` is enabled with a password; `LimitBlankPasswordUse` = 0; BitLocker off on C: and E:, Secure Boot off; two Sunshine program rules are open to any source (the scoped LAN rules also exist); RDP (3389) and SMB (445) listen on all interfaces with no allow rule (blocked by the firewall); LAN-scoped allow rules exist for 22, 420, 4500 and 4600; no SMB sessions; no existing revert artefacts. The stage-A script's assumptions (the `Match Group administrators` anchor, key auth as the working path, nothing depending on blank-password network logon) held.
-
-**Applied: nothing.** Stage A (`LimitBlankPasswordUse=1`, key-only SSH, Sunshine scoped to LAN + tailnet) was attempted once and denied (section 0), so the account with no password, SSH password authentication and the open Sunshine rules remain. To apply with a safe rollback: run `home_harden_A.ps1` on the host (the script arms a 12-minute SYSTEM revert task and ends the SSH session by restarting sshd), then within 12 minutes `powershell -File C:\Users\tyeca\closeout\home_harden_A_commit.ps1`, which checks from outside: key SSH works, password/keyboard-interactive is refused, production health, effective sshd settings, `LimitBlankPasswordUse=1`, the kiosk bridge answers; only if all pass does it cancel the revert.
-
-Classified separately, not blocking stage A: **BitLocker** needs a decision on recovery-key custody, a console recovery path and Secure Boot state; **idle lock** is meaningless while the account has no password, and setting one is a credential only the user can type. **Lab:** NFS (2049) and rpcbind (111) listen on all interfaces with `/etc/exports` empty (nothing exported); retiring them needs a sudo password. Security is not complete.
+**Applied: nothing.** The posture was re-verified read-only and stage A was attempted once and denied (section 0). The assessment, the prepared steps with their rollback, and the open decisions are in the private misumi repository (`docs/audits/2026-10-06-home-host-security-posture.md`). Stage A does not depend on the other decisions. Security is not complete.
 
 ## 6. Kiosk and speech
 
@@ -142,16 +128,16 @@ Classified separately, not blocking stage A: **BitLocker** needs a decision on r
 | `odysseus.service` :7000 (user unit, since Jun 9, loopback only, `/home/agent/projects/odysseus`) with its own ChromaDB :8100 | intentionally retained | The older UI instance; not touched. Owner decision whether to retire. |
 | ChromaDB :8101 (`svc-aoteru-chroma-data`) | required | Current estate's vector store. |
 | `drm-remote-upkeep.service` (user unit, failed 06:17) | unknown owner; **not obsolete** | It fails closed: "committed allowlist not found: .../vault-remote-upkeep/automation/config/odysseus_actions.yaml". A working safety control reporting a missing file; repairing it needs the owner, not a disable. |
-| NFS (2049), rpcbind (111) on all interfaces | safe to retire; sudo needed | `/etc/exports` is empty (nothing exported). Credential-bound. |
+| Unused network services | safe to retire; sudo needed | See the private record named in section 5. Credential-bound. |
 | 24 worktrees | 17 safe, 7 retain | **Safe to retire** (clean, merged or preserved on the remote, no active lease or session): `feat_misumi-durable-transcript-runtime`, `feat_misumi-permanent-retention`, `feat_postgres-stage6-migration`, `feat_stage8-home-worker`, `fix_ci-depreview`, `fix_ci-gitleaks`, `fix_ci-source-events`, `infra-aoteru-objective-file-transport`, `infra-aoteru-safe-git-finalisation`, `infra-aoteru-timeout-process-group`, `infra-isolated-worktree-lease`, `integration_multihost-stages1-7`, `fix_transcript-export-pagination`, `ci-baseline`, `preflight-lab`, `feat_multihost-stage1-3`, `plan-multihost-execution`. **Retain:** `acceptance-gate-durable-exec` (2 uncommitted), `fix_aoteru-delegation-acceptance` (1), `fix_aoteru-durable-execution-v2` (5), `fix_misumi-transcript-retro1` (1, never pushed), `docs_misumi-programme-trace-05` (3 uncommitted), `feat_claude-glm-candidate` (open draft #38), the main checkout. Removal (`git worktree remove`, no `--force`, with a manifest at `~/aoteru-backups/worktree-retire-20261006.txt`) was denied (section 0). |
 | Active park leases / sessions | none | `aoteru park-status`, `aoteru where`. |
-| sudo | password required except the three `odysseus-aoteru-lab.service` systemctl verbs | Credential-bound. |
+| sudo | password required; see the private record | Credential-bound. |
 
 The lab is current as an application; **the estate is not clean.**
 
 ## 9. Memory policy
 
-Policy v0.2 is ratified (misumi #66) and was not reopened. It was ratified by the agent under the standing closeout instruction; the user has not separately reviewed the text (recorded in the programme as the Opus review asked). The five named implementation gaps are unchanged and remain open: (1) deletion has had no live destructive end-to-end test; (2) no user-facing deletion, no hard delete for capsules/open loops/handoffs, no per-class export; (3) provenance incomplete; (4) backup invalidation and provider-side purge unproven (no off-site schedule exists); (5) "do not remember this" does not suppress everything. Nothing in this session closed one. `scripts/memory_policy_check.py` was not run.
+Policy v0.2 is ratified (misumi #66) and was not reopened. It was ratified by the agent under the standing closeout instruction; the user has not separately reviewed the text (recorded in the programme as the Opus review asked). The five named implementation gaps are unchanged and remain open: (1) deletion has had no live destructive end-to-end test; (2) no user-facing deletion, no hard delete for capsules/open loops/handoffs, no per-class export; (3) provenance incomplete; (4) backup invalidation and provider-side purge unproven; (5) "do not remember this" does not suppress everything. Nothing in this session closed one. `scripts/memory_policy_check.py` was not run.
 
 ## 10. Longitudinal evidence
 
@@ -162,7 +148,7 @@ None fabricated. Familiarity counters and collaboration affinity stay `nature-ga
 | Dimension | State |
 | --- | --- |
 | Software complete | **No.** #119 merged; #121, #122, #123 open with CI green at 20:47 BST (#120 too); carried Sol findings (household-wide persona state, style-in-JSON-prompt, support trust boundary) and the 1000-row silent export cap are open. |
-| Operational complete | **No.** Nothing deployed to home production; hardening not applied; worktrees not cleaned; backup custody and cloud arrival open; STT off. |
+| Operational complete | **No.** Nothing deployed to home production; hardening not applied; worktrees not cleaned; backup items open; STT off. |
 | Physical complete | **No.** Needs a person at the kiosk and a consent decision. |
 | Verification complete | **No.** Sol FAIL x5 (repairs partly done; round 2 above), Opus one pass, GLM unavailable, Sol #3 not run, -08b and older infrastructure not reviewed. |
 | Longitudinal complete | **No** (nature-gated). |
@@ -171,5 +157,5 @@ None fabricated. Familiarity counters and collaboration affinity stay `nature-ga
 
 1. Allow or run: merge #121, #122, #123 and #120; run `home_cutover.ps1`; run the stage-A hardening and its commit step; allow the lab worktree removal. (Or grant the classifier permission for those actions and say so.)
 2. Say whether ambient capture may resume (consent), then judge audibility, intended speaker, latency and voice fit at the kiosk.
-3. Copy the age identity into a password manager and an offline medium; sign the home OneDrive client in (or choose another off-site target).
-4. Decide: whether free-text durable style instructions should auto-promote at all (the review loop suggests requiring the conversational yes/no in every case, which removes a whole class of findings); whether persona state is household-wide or per owner; whether to re-measure and change the support-to-lead prompt; BitLocker recovery-key custody; setting a password on the home account (then an idle lock).
+3. Complete the backup steps listed in the private record.
+4. Decide: whether free-text durable style instructions should auto-promote at all (the review loop suggests requiring the conversational yes/no in every case, which removes a whole class of findings); whether persona state is household-wide or per owner; whether to re-measure and change the support-to-lead prompt; the open security decisions in the private record.
