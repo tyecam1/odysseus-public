@@ -22,7 +22,8 @@ Learnings are typed. Only an ordering, skip or lane hint that is low risk, rever
 target the advisor was actually shown (or a known lane) is adopted automatically, for seven days, revocable, per
 owner. What the next activation's coordinator reads is a sentence THIS CODE generates from those typed fields, never
 the advisor's prose. Prompt, policy and code refinements are recorded as proposals for the owner and the existing PR
-path; they change nothing by themselves.
+path; they change nothing by themselves. An idle frontier can also present development proposals through the same
+opt-in checkpoint. Intake only records proposals and keeps the existing tranche.
 
 Only the owner activates a run, and only the owner's activation can enable this (`advisor_checkpoints`)."""
 from __future__ import annotations
@@ -36,7 +37,7 @@ import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
-from src import estate_router, merge_control
+from src import estate_router, lazy_usage_development as development, merge_control
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +58,8 @@ VERDICTS = ("continue", "narrow", "stop")
 RISKS = ("low", "medium", "high")
 LEARNING = "lazyusage_learning"
 REVIEW = "lazyusage_advisor_review"
+CHECKPOINT_REASON = "advisor checkpoint"
+INTAKE_REASON = "development proposal intake"
 ADVISOR_KEYS = ("advisor_checkpoints", "max_advisor_calls")
 _SAFE = re.compile(r"[^A-Za-z0-9 ._:/()+=,;-]+")
 _TOKEN = re.compile(r"[A-Za-z0-9_]{1,60}\Z")
@@ -65,7 +68,7 @@ _TOKEN = re.compile(r"[A-Za-z0-9_]{1,60}\Z")
 _REF = re.compile(r"[a-z][a-z-]{0,30}:[a-z-]{1,20}/[A-Za-z0-9._-]{1,100}\Z")
 _SECRET_RUN = re.compile(r"[A-Za-z0-9]{24,}")
 
-PROMPT = """You are the process advisor for one Odysseus lazy-usage run that has spent a tranche of its paid calls.
+PROMPT = """You are the process advisor for one Odysseus lazy-usage checkpoint.
 You advise only: you have no dispatch authority, no tools and no repository access. Review the whole process below
 for refinements that would make the next runs deliver more with less waste: ordering, tasks that keep failing or
 waiting, lane use, owner gates that block most of the queue, usage pacing. Decide whether the run should continue.
@@ -73,7 +76,8 @@ waiting, lane use, owner gates that block most of the queue, usage pacing. Decid
 Rules: evidence only (every refinement must cite refs or counts from the packet); prefer small, reversible hints;
 never ask to relax a gate, raise a budget, skip an owner approval or verification, or touch a protected card; do not
 repeat a learning already in force; unknown usage stays unknown.
-Development proposals are evidence for the owning repository's intake. A continuation verdict carries no acceptance or dispatch authority for them.
+When checkpoint_reason is development proposal intake, refinements are proposals for the owning repository.
+The verdict does not renew the current tranche or carry any acceptance or dispatch authority for development proposals.
 
 Answer with ONE JSON object and nothing else, exactly this shape:
 {json_shape}
@@ -178,7 +182,7 @@ def can_continue(run, *, extra_calls: int = 0) -> bool:
     return not rt._budget_reason(run, skip_paid=True)       # any other hard ceiling ends the run, as before
 
 
-def can_review(run) -> bool:
+def can_review(run, *, intake=False) -> bool:
     """May a checkpoint review happen now? Deterministic; the advisor's verdict can only tighten it. The review is a
     paid call itself, and must leave room for at least one task dispatch afterwards."""
     from src import lazy_usage_runtime as rt
@@ -187,10 +191,22 @@ def can_review(run) -> bool:
         return False
     if adv.get("checkpoints", 0) >= budgets["advisor_checkpoints"] or adv.get("calls", 0) >= budgets["max_advisor_calls"]:
         return False
+    if intake:
+        if rt._pending(run) or (run.checkpoint or {}).get("usage_accounting_pending_ids") or rt._budget_reason(run):
+            return False
+        shown = set(adv.get("development_intake_ids") or [])
+        return any(row["id"] not in shown for row in _development_proposals(run.checkpoint))
     return adv.get("last_digest") != ledger_digest(run)    # the last tranche must have changed the ledger
 
 
 # ---------------------------------------------------------------- the packet
+
+def _development_proposals(checkpoint):
+    return [{"id": c["id"], "parent": parent, "kind": kind, "disposition": "proposed"}
+            for c in checkpoint.get("development_proposals") or []
+            if isinstance(c, dict) and development.PROPOSAL_ID.fullmatch(str(c.get("id")))
+            and (parent := safe_ref(c.get("parent"))) and (kind := token(c.get("kind")))]
+
 
 def build_packet(db, run) -> dict:
     """Counts, histograms and short refs only. Never a card body, a model output, an error text or a secret."""
@@ -219,10 +235,10 @@ def build_packet(db, run) -> dict:
     except Exception:
         pass
     adv = state(run)
-    development = [{"id": c["id"], "parent": parent, "kind": token(c.get("kind"))}
-                   for c in cp.get("development_proposals") or []
-                   if isinstance(c, dict) and re.fullmatch(r"dev-[0-9a-f]{16}", str(c.get("id")))
-                   and (parent := safe_ref(c.get("parent"))) and token(c.get("kind"))]
+    proposals = _development_proposals(cp)
+    if cp.get("pause_reason") == INTAKE_REASON:
+        shown = set(adv.get("development_intake_ids") or [])
+        proposals = [row for row in proposals if row["id"] not in shown]
     packet = {
         "run": {"id": clean(run.id, 8), "elapsed_seconds": int(((run.finished_at or rt.utcnow_naive()) - run.started_at).total_seconds())
                 if run.started_at else 0},
@@ -236,7 +252,8 @@ def build_packet(db, run) -> dict:
         "skipped_reasons": dict(Counter(token(v, 40) for v in skipped.values())),
         "owed_by_gate": dict(Counter(clean(d.get("gate") or "legacy", 24) for d in owed)),
         "owed_refs": [r for r in (safe_ref(d.get("task_ref")) for d in owed[:10]) if r],
-        "development_proposals": development,
+        "checkpoint_reason": INTAKE_REASON if cp.get("pause_reason") == INTAKE_REASON else CHECKPOINT_REASON,
+        "development_proposals": proposals,
         "inbox_triage": cp.get("inbox_triage") or {},
         "coordinator": {"lane": token(cp.get("coordinator_lane"), 24), "skip": token(cp.get("coordinator_skip"))},
         "usage_block": clean((cp.get("usage_block") or {}).get("why"), 80) if isinstance(cp.get("usage_block"), dict) else "",
@@ -356,7 +373,7 @@ def _active(db, owner) -> list:
     return out
 
 
-def persist(db, run, review: dict, refs: set, model) -> list:
+def persist(db, run, review: dict, refs: set, model, *, development_proposals=(), intake=False) -> list:
     """Add the review and each refinement to the session (the caller commits, in the same transaction as the
     checkpoint outcome). Returns the learnings adopted now."""
     from core.database import RoutingDecision
@@ -369,10 +386,11 @@ def persist(db, run, review: dict, refs: set, model) -> list:
                            concrete_model=clean(model, 60) or None,
                            escalation_reason=json.dumps({"run": run.id, "owner": owner, "verdict": review["verdict"],
                                                          "reason": review["reason"], "refinements": len(review["refinements"]),
-                                                         "owner_attention": review["owner_attention"]})))
+                                                         "owner_attention": review["owner_attention"],
+                                                         "development_proposals": list(development_proposals)})))
     for item in review["refinements"]:
         text = hint_text(item) if item["kind"] in HINT_KINDS else None
-        status = "adopted" if adoptable(item, refs) and text not in active else "proposed"
+        status = "adopted" if not intake and adoptable(item, refs) and text not in active else "proposed"
         row_id = str(uuid.uuid4())
         db.add(RoutingDecision(id=row_id, task_class=LEARNING, host_id=host, executor="claude", status=status,
                                concrete_model=clean(model, 60) or None,
@@ -426,12 +444,30 @@ def run_checkpoint(db, run):
     from src import lazy_usage_coordinator as coordinator
     from src import lazy_usage_runtime as rt
 
-    def end(note, **extra):
-        rt._checkpoint(run, advisor={**state(run), "last_note": note, **extra})
+    pause_reason = run.checkpoint.get("pause_reason")
+    intake = pause_reason == INTAKE_REASON
+
+    def end(note, *, disposition_saved=False, **extra):
+        updated = {**state(run), "last_note": note, **extra}
+        if intake:
+            if updated.get("attempted_key") == key:
+                updated["checkpoints"] = checkpoint_number + 1
+            outcome = run.checkpoint.get("development_intake_outcome")
+            if outcome is None and "provider_usage_window" in (run.checkpoint.get("skipped") or {}).values():
+                outcome = rt.USAGE_WINDOW_WAIT
+            rt._checkpoint(run, advisor=updated, development_intake_outcome=None)
+            reason = rt._budget_reason(run)
+            if reason:
+                return rt._finish(db, run, "budget_exhausted", reason)
+            if outcome == rt.WORK_EXHAUSTED and not disposition_saved:
+                outcome = rt.NO_ELIGIBLE_FRONTIER
+            return rt._settle_idle_frontier(db, run, outcome)
+        rt._checkpoint(run, advisor=updated)
         return rt._finish(db, run, "budget_exhausted", "max_paid_calls")
 
     adv = state(run) or initial_state(run.checkpoint or {})
-    key = f"{run.id}:{adv.get('checkpoints', 0)}"                    # stable: it does not move when the call is charged
+    checkpoint_number = adv.get("checkpoints", 0)
+    key = f"{run.id}:{checkpoint_number}"                          # stable: it does not move when the call is charged
     if adv.get("attempted_key") == key:
         started = _expiry(adv.get("attempted_at"))
         if started is not None and (_now() - started).total_seconds() < ADVISOR_TIMEOUT_S + CLAIM_GRACE_S:
@@ -441,10 +477,17 @@ def run_checkpoint(db, run):
     spent = counters.get("tokens_measured", 0) + counters.get("tokens_assumed", 0)
     if spent + ADVISOR_TOKEN_ESTIMATE > budgets["max_tokens"]:
         return end("no token headroom for the advisor")
-    if not can_review(run):
+    if not can_review(run, intake=intake):
         return end("not allowed to continue")
     rt.preempt_development_at_checkpoint(run)
     packet = build_packet(db, run)
+    proposals = packet["development_proposals"]
+    if intake and not proposals:
+        if not run.checkpoint.get("development_proposals"):
+            run.state = "running"
+            return rt._save(db, run, pause_reason=None, recheck_at=None, next_action="refresh_frontier",
+                            development_intake_outcome=None)
+        return end("no development proposals fit the advisor packet")
     # Charge BEFORE the call (as the coordinator does): the claim and the spend survive a crash mid-call. The review is
     # a paid dispatch, so it counts against the absolute paid-call cap as well as the advisor-call cap.
     adv.update(attempted_key=key, attempted_at=_now().isoformat(), calls=adv.get("calls", 0) + 1)
@@ -465,7 +508,7 @@ def run_checkpoint(db, run):
                 coordinator._meter_tokens(run, result, reserved=False)
         cp_now = run.checkpoint or {}
         return (run.state == "paused" and cp_now.get("next_action") == "advisor_review"
-                and cp_now.get("pause_reason") == "advisor checkpoint" and state(run).get("attempted_key") == key)
+                and cp_now.get("pause_reason") == pause_reason and state(run).get("attempted_key") == key)
 
     def finish_if_held(held, note, **extra):
         if not held:
@@ -493,11 +536,18 @@ def run_checkpoint(db, run):
     adv = state(run)
     cp = run.checkpoint or {}
     try:
-        adopted = persist(db, run, review, refs, result.get("concrete_model"))
-        adv.update(checkpoints=adv.get("checkpoints", 0) + 1, last_digest=ledger_digest(run), last_verdict=review["verdict"],
+        adopted = persist(db, run, review, refs, result.get("concrete_model"), development_proposals=proposals, intake=intake)
+        adv.update(checkpoints=checkpoint_number + 1, last_verdict=review["verdict"],
                    last_reason=review["reason"], last_model=clean(result.get("concrete_model"), 60), adopted=len(adopted),
                    owner_attention=review["owner_attention"])
+        if intake:
+            adv["development_intake_ids"] = sorted({*adv.get("development_intake_ids", []),
+                                                    *(row["id"] for row in proposals)})
+        else:
+            adv["last_digest"] = ledger_digest(run)
         rt._checkpoint(run, advisor=adv, learnings=[*(cp.get("learnings") or []), *adopted][:MAX_IN_FORCE])
+        if intake:
+            return end("development_proposals_recorded", disposition_saved=True)
         if review["verdict"] == "continue" and can_continue(run):
             adv["tranche_base"] = (run.counters or {}).get("paid_calls", 0)
             run.state = "running"
