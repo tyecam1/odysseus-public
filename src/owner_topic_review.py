@@ -146,27 +146,32 @@ def _purge(state: dict, entry: dict, now_ts: float) -> None:
     state["loose"] = [e for e in state["loose"] if e["msg"] not in handled]
 
 
-def _ack_old_formats(state: dict, channel: dict, send_fn: Callable, now_ts: float, evidence_path: Path) -> tuple[list, int]:
+def _ack_old_formats(state: dict, channel: dict, send_fn: Callable, now_ts: float, evidence_path: Path) -> tuple[list, bool]:
     """Acknowledge ambiguous historical replies without ever re-interpreting them as decisions."""
     known_topics = {channel["url"], *(channel.get("routes") or {}).values()}
     echo = state.get("echo") or {}
     echo_item = state["items"].get(echo.get("item"), {})
     held_topic = (echo_item.get("topic") or channel["url"]) if echo.get("armed_at") is not None and now_ts < echo["expires"] else None
     pub = channel.setdefault("_published", [])
-    done, posts = [], 0
+    remaining_today = inbox.MAX_ACKS_PER_DAY - sum(now_ts - t < 86400 for t in state["acks"])
+    post_limit = min(MAX_POSTS_PER_REVIEW, remaining_today)
+    done, attempted = [], False
     for entry in state["log"]:
-        if posts >= MAX_POSTS_PER_REVIEW:
+        if len(done) >= post_limit:
             break
+        # Earlier model review attempts do not spend the format acknowledgement budget.
+        tries = entry.get("format_ack_tries", 0)
         if (entry.get("reviewed") or entry.get("format_ack") or entry["out"] not in REVIEW_OUTS
-                or now_ts - entry["t"] < MIN_AGE_SECONDS):
+                or now_ts - entry["t"] < MIN_AGE_SECONDS or tries >= MAX_TRIES):
             continue
         topic = entry.get("topic")
         if (topic and topic not in known_topics) or (topic or channel["url"]) == held_topic:
             continue
         reply_ch = {**channel, "url": topic} if topic else channel
         before = len(pub)
-        posts += 1
+        attempted = True
         if not inbox._say(reply_ch, send_fn, state, now_ts, f"Please reply again for any request still waiting. {inbox.reply_formats()}"):
+            entry["format_ack_tries"] = tries + 1
             continue
         entry["format_ack"] = True
         ack = pub[-1] if len(pub) > before else None
@@ -176,15 +181,16 @@ def _ack_old_formats(state: dict, channel: dict, send_fn: Callable, now_ts: floa
             entry["reviewed"] = True
             _purge(state, entry, now_ts)
         done.append((entry["id"], "formats"))
-    return done, posts
+    return done, attempted
 
 
 def review_cycle(state: dict, channel: dict, send_fn: Callable, now_ts: float, ask: Callable, requests_path: Path) -> Optional[list]:
-    """One review pass over the unreviewed log entries. Returns None when there was nothing to review (no model call was made),
+    """One review pass over the unreviewed log entries. Returns None when no acknowledgement or model call was attempted,
     otherwise what was done. Unreadable model output changes nothing."""
     if os.environ.get(KILL_SWITCH, "1") == "0":
         return None
-    done, posts = _ack_old_formats(state, channel, send_fn, now_ts, requests_path.with_name("owner_messages.jsonl"))
+    done, attempted_ack = _ack_old_formats(state, channel, send_fn, now_ts, requests_path.with_name("owner_messages.jsonl"))
+    posts = len(done)
     if posts >= MAX_POSTS_PER_REVIEW:
         return done
     for entry in _superseded(state, now_ts):                        # the owner has since settled it: no question, just tidy up
@@ -196,7 +202,7 @@ def review_cycle(state: dict, channel: dict, send_fn: Callable, now_ts: float, a
             log.warning("owner topic review gave up on message %s after %d tries; its text is in owner_messages.jsonl", entry["id"], MAX_TRIES)
     entries = pending(state, now_ts)
     if not entries:
-        return done if posts else None
+        return done if attempted_ack else None
     parsed = parse_review(ask(review_prompt(entries, state)), entries, state)
     if parsed is None:
         for entry in entries:

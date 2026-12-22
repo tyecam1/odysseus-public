@@ -457,12 +457,17 @@ def _read_state(path: Path) -> dict:
     if isinstance(data.get("loose"), list):
         state["loose"] = [{"url": e["url"], "msg": e["msg"], "t": float(e["t"]), "kind": e["kind"]} for e in data["loose"][:MAX_LOOSE]
                           if ref(e) and _num(e.get("t")) and e.get("kind") in ("open", "done", "review")]
+
+    def log_tries(value) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 100 else 0
+
     if isinstance(data.get("log"), list):
         state["log"] = [{"id": e["id"], "topic": e["topic"] if isinstance(e.get("topic"), str) else "", "t": float(e["t"]), "text": e["text"][:200],
                          "out": e["out"][:40], "reviewed": bool(e.get("reviewed")),
                          "format_ack": e.get("format_ack") is True,
+                         "format_ack_tries": log_tries(e.get("format_ack_tries")),
                          "ack": e["ack"] if isinstance(e.get("ack"), str) and _MSG_ID.match(e["ack"]) else None,
-                         "tries": e["tries"] if isinstance(e.get("tries"), int) and not isinstance(e.get("tries"), bool) and 0 <= e["tries"] < 100 else 0}
+                         "tries": log_tries(e.get("tries"))}
                         for e in data["log"][-MAX_LOG:]
                         if isinstance(e, dict) and isinstance(e.get("id"), str) and len(e["id"]) <= 80 and _num(e.get("t"))
                         and isinstance(e.get("text"), str) and isinstance(e.get("out"), str)]
@@ -1227,19 +1232,28 @@ def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, appl
             multi = _multi(text, [i for i in view["items"].values() if i.get("state") == "open"], message["time"])
             if multi is not None:
                 state["echo"] = view["echo"] = None         # like any other message, it ends a pending confirmation (also in the copy taken for this topic)
-                notes, ids, all_ok = [], [], True
+                notes, ids = [], []
+                applied, failed, stale = [], [], []
                 for do in multi["dos"]:
                     note, status_m = apply_reply(do, batch=True)
-                    notes.append(f"{view['items'][do['item']].get('label')}: {plain(note, 24)}" if note else "")
+                    label = view["items"][do["item"]]["label"]
+                    if note:
+                        notes.append(f"{label}: {plain(note, 24)}")
                     if status_m in ("done", "stale"):
                         _after_action(do, state, now_ts)
+                        (applied if status_m == "done" else stale).append(label)
                     else:
-                        all_ok = False
+                        failed.append(label)
                     ids.append(do["item"])
-                result = {"say": multi["say"] or " ".join(n for n in notes if n)[:300], "do": None, "item": ids[0] if ids else None, "items": ids,
-                          "out": ("applied:multi" if all_ok else "failed") if ids else None}
-                if not all_ok:
-                    result["say"] = f"{result['say'][:100]} {reply_formats()}".strip()
+                if failed:
+                    summary = f"Applied {', '.join(applied) or 'none'}. Failed to save {', '.join(failed)}."
+                    if stale:
+                        summary += f" No longer waiting {', '.join(stale)}."
+                    say = f"{summary} {reply_formats()}"
+                else:
+                    say = multi["say"] or " ".join(notes)[:300]
+                result = {"say": say, "do": None, "item": ids[0] if ids else None, "items": ids,
+                          "out": ("failed" if failed else "applied:multi") if ids else None}
             else:
                 result = interpret(text, view, now_ts, parse, msg_time=message["time"])
             if view is not state:

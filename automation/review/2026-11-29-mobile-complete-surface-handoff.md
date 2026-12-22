@@ -19,3 +19,13 @@ On 2026-12-02 the lab worktree was based on `4aaaec273c7cb5fca701d9b69b9140feea5
 - HEAD still gathers only `owner_approval` debts for inbox candidates. The ledger’s active decision kinds are approval, decline, defer and escalate. Acceptance posting, S-labelled controller execution and outcome records, credential-gate decision posting, and reconciliation of valid in-card approvals remain behind the fix rounds.
 
 The parser changes await governed finalisation, independent review, merge and deployment. The owning card stays `ready`. Acceptance or S-item live proof and a green lab suite on the owning task’s delivery commit remain pending.
+
+## 2026-12-22 follow-up on the two Opus review conditions
+
+PR #359 merged the original parser slice. The owning card’s 2026-12-21 `NOT YET` decision limits this follow-up to the two outstanding conditions from the 2026-12-02 review.
+
+- A partial batch reply lists every applied and failed label in full before the reply examples, including failures that return no text. It identifies stale labels as no longer waiting. The offline regression checks the delivered reply for an eight-item batch with five-digit label numbers and verifies that failed items stay open.
+- A refused or timed-out format acknowledgement spends a persisted `format_ack_tries` attempt on the log entry. At `MAX_TRIES`, recovery skips that entry. Earlier model review attempts have their own counter so older entries can still receive the format acknowledgement. Only delivered acknowledgements use the review pass’s posting allowance. The offline regression checks that later acknowledgements and model review continue in the same pass, failed sends stay unacknowledged, and the retry limit survives a state reload.
+- Both regressions failed before the fixes. The focused run passed 480 tests across `tests/test_owner_inbox.py`, `tests/test_owner_inbox_runtime.py` and `tests/test_owner_ledger.py`. The new regressions use injected transport and model responses. `git diff --check` passed.
+
+Independent Sol verification and Opus adjudication are pending on the finalised revision. Estate preflight admitted deterministic checks on `hz2-workstation` and declined a fresh Codex review with `launch outcome not recorded`. The owning task remains `ready` under the recorded `NOT YET` decision. Deployment and live acknowledgement evidence remain pending.

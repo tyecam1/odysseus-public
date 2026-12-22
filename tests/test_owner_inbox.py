@@ -2453,6 +2453,40 @@ def test_a_multi_decision_with_a_failing_part_is_logged_failed_and_keeps_its_thr
     assert "mf" not in {m for _, m in rig.deleted}                   # one request is still open: the exchange stays
 
 
+def test_partial_batch_reply_names_every_label_before_the_reply_formats(home):
+    rig = Rig(home)
+    rig.candidates = multi(*(f"odysseus:ready/{n}.md" for n in range(8)))
+    rig.run(T0)
+    saved = rig.saved()
+    saved["labels"]["O"] = 99991
+    rig.state.write_text(json.dumps(saved))
+    rig.run(T0 + 2 * 60)
+    rig.run(T0 + 3 * 60)
+
+    failed = {"O99993", "O99999"}
+    stale = "O99997"
+
+    def apply(do, items, digest):
+        label = items[do["item"]]["label"]
+        if label in failed:
+            return None, "error"
+        if label == stale:
+            return "That is no longer waiting.", "stale"
+        return "The approval was recorded.", "done"
+
+    rig.apply = apply
+    rig.phone.say("approve O99992-O99999", T0 + 5 * 60, mid="mixed")
+    rig.run(T0 + 6 * 60)
+
+    assert rig.phone.sent[-1]["body"] == (
+        "Applied O99992, O99994, O99995, O99996, O99998. Failed to save O99993, O99999. "
+        f"No longer waiting O99997. {ib.reply_formats()}"
+    )
+    saved = rig.saved()
+    assert {item["label"] for item in saved["items"].values() if item["state"] == "open"} == failed
+    assert saved["log"][-1]["out"] == "failed" and saved["log"][-1]["format_ack"]
+
+
 def test_a_message_the_model_skipped_is_never_treated_as_handled(home):
     rig = Rig(home)
     rig.open_one()
@@ -2683,3 +2717,52 @@ def test_historical_phone_formats_are_acknowledged_without_replay_or_model(home)
     evidence = [json.loads(line) for line in (home / "owner_messages.jsonl").read_text().splitlines()]
     assert {row["id"] for row in evidence} == {entry["id"] for entry in state["log"]}
     assert all(row["out"] == "acknowledged:formats" and row["ack"] and row["format_ack"] for row in evidence)
+
+
+def test_failed_format_acks_stop_at_the_retry_limit_and_leave_room_for_other_review(home):
+    from src import owner_topic_review as review
+
+    rig = Rig(home)
+    rig.open_one()
+    state = rig.saved()
+    _, channel = ib.load_channel(rig.channel)
+    bad_topic = f"{BASE}/offline-approvals"
+    channel["routes"] = {"offline": bad_topic}
+    state["log"] = [
+        {"id": f"bad{n}", "topic": bad_topic, "t": T0, "text": "approve O1-O2", "out": "unclear", "tries": 0}
+        for n in range(review.MAX_POSTS_PER_REVIEW)
+    ] + [
+        {"id": "legacy", "topic": channel["url"], "t": T0, "text": "approve O1-O2", "out": "unclear", "tries": 0},
+        {"id": "question", "topic": channel["url"], "t": T0, "text": "What is happening?", "out": "unclear",
+         "tries": 0, "format_ack": True},
+    ]
+    failures = []
+
+    def send(reply_channel, title, body, priority):
+        if reply_channel["url"] == bad_topic:
+            failures.append(body)
+            if len(failures) % 2:
+                raise OSError("timed out")
+            return False
+        return rig.phone.send(reply_channel, title, body, priority)
+
+    questions = []
+
+    def ask(prompt):
+        questions.append(prompt)
+        return json.dumps([{"id": "question", "intent": "question", "summary": "Ask about progress."}])
+
+    requests_path = home / "owner_requests.jsonl"
+    for attempt in range(1, review.MAX_TRIES + 1):
+        done = review.review_cycle(state, channel, send, T0 + attempt * 3600, ask, requests_path)
+        if attempt == 1:
+            assert done == [("legacy", "formats"), ("question", "logged:R1")]
+        ib._write_state(rig.state, state)
+        state = ib._read_state(rig.state)
+        assert all(entry["format_ack_tries"] == attempt and not entry["format_ack"] and not entry["reviewed"]
+                   for entry in state["log"] if entry["topic"] == bad_topic)
+
+    assert review.review_cycle(state, channel, send, T0 + (review.MAX_TRIES + 1) * 3600, ask, requests_path) is None
+    assert len(failures) == review.MAX_TRIES * review.MAX_POSTS_PER_REVIEW
+    assert len(questions) == 1 and len(rig.phone.sent) == 2
+    assert all(not entry["msg"].startswith("bad") for entry in state["retire"])
