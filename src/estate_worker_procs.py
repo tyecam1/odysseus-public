@@ -1,6 +1,7 @@
 """Host-local process primitives used by the estate worker."""
 from __future__ import annotations
 
+import errno
 import os
 import subprocess
 import time
@@ -480,8 +481,9 @@ def tree_quiescent(handle: Optional[dict]) -> Optional[bool]:
         # The unit embeds a unique id, so a missing cgroup was removed
         # after emptying and can never be a reused one.
         return True
-    except OSError:
-        return None
+    except OSError as exc:
+        # The same removal, seen between the open and the read: the kernel answers ENODEV for a file of a removed cgroup.
+        return True if exc.errno == errno.ENODEV else None
     for line in events.splitlines():
         if line.startswith("populated "):
             return line.split()[1] == "0"

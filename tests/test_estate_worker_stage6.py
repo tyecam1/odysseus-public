@@ -307,6 +307,24 @@ def test_u67_runner_outside_its_dedicated_unit_aborts_before_executing(cfg, unit
     assert run["decision"] == "abort" and run["by"] == "runner"
 
 
+@pytest.mark.parametrize("code,expected", [("ENODEV", True), ("EACCES", None), ("EIO", None)])
+def test_a_cgroup_removed_while_it_is_read_counts_as_gone(cfg, units, monkeypatch, code, expected):
+    """Between the open and the read, the kernel answers ENODEV for a file of a removed cgroup. Any other error proves nothing."""
+    import errno
+    unit = "aoteru-run-E1.service"
+    monkeypatch.setattr(estate_worker.estate_worker_procs, "_CGROUP_ROOT", cfg["root"])
+    read_text = Path.read_text
+
+    def read(self, *args, **kwargs):
+        if self.name == "cgroup.events":
+            raise OSError(getattr(errno, code), "read failed")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    handle = {"cgroup": f"/user.slice/user-1.slice/user@1.service/app.slice/{unit}", "unit": unit}
+    assert estate_worker.estate_worker_procs.tree_quiescent(handle) is expected
+
+
 def test_tree_quiescent_rules(cfg, units):
     procs = estate_worker.estate_worker_procs
     handle = units.handle("aoteru-run-X.service")
