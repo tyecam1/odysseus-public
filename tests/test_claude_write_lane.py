@@ -149,11 +149,12 @@ def test_without_its_sandbox_the_lane_never_launches(lane, monkeypatch, missing)
     assert available is False and missing in detail
 
 
-@pytest.mark.parametrize("shown, usable", [("2.1.354 (Claude Code)", True), ("2.2.0 (Claude Code)", True),
-                                           ("2.1.353 (Claude Code)", False), ("", False)])
-def test_a_cli_older_than_the_probed_one_is_not_a_write_lane(tmp_path, monkeypatch, shown, usable):
+@pytest.mark.parametrize("shown, code, usable", [
+    ("2.1.354 (Claude Code)", 0, True), ("2.2.0 (Claude Code)", 0, True), ("2.1.353 (Claude Code)", 0, False),
+    ("", 0, False), ("2.1.354 (Claude Code)", 1, False)])
+def test_a_cli_older_than_the_probed_one_is_not_a_write_lane(tmp_path, monkeypatch, shown, code, usable):
     launcher = tmp_path / "claude"
-    launcher.write_text(f"#!/bin/sh\necho '{shown}'\n")
+    launcher.write_text(f"#!/bin/sh\necho '{shown}'\nexit {code}\n")
     launcher.chmod(0o755)
     monkeypatch.setattr(estate_router, "_claude_launcher_path", lambda: launcher)
     monkeypatch.setattr("shutil.which", lambda name, path=None: "/usr/bin/" + name)
@@ -268,14 +269,14 @@ def test_a_retry_keeps_the_scope_violation(cfg, repo):  # noqa: F811
 
 def test_a_crash_after_the_clean_up_keeps_the_scope_violation(cfg, repo):  # noqa: F811
     (repo["wt"] / "src" / ".git").mkdir(parents=True)
-    record = _spool("E1") / "finalize" / "nested-git.json"
+    record = _spool("E1") / "finalize" / "refused.json"
     assert estate_worker._remove_nested_git(str(repo["wt"]), record) == ["src/.git"]        # and then the process dies
     (repo["wt"] / "src" / "ok.py").write_text("x = 1\n")
     done = estate_worker._finalize_logic("E1", _spool("E1"), _finalize_request(repo))
     assert done["scope_violations"] == ["src/.git"]
 
 
-@pytest.mark.parametrize("swap", ["other repository", "directory", "symlink", None])
+@pytest.mark.parametrize("swap", ["other repository", "directory", "symlink", "trailing space", None])
 def test_a_replaced_git_pointer_is_refused_before_git_runs_there(cfg, repo, monkeypatch, swap):  # noqa: F811
     from src import worktree_ops
     pointer, evil = repo["wt"] / ".git", cfg["root"] / "evil"
@@ -286,6 +287,8 @@ def test_a_replaced_git_pointer_is_refused_before_git_runs_there(cfg, repo, monk
         pointer.unlink()
     if swap == "other repository":
         pointer.write_text(f"gitdir: {evil / '.git'}\n")
+    elif swap == "trailing space":
+        pointer.write_text(original.rstrip("\n") + " \n")            # git would open the path with the space
     elif swap == "directory":
         (evil / ".git").rename(pointer)
     elif swap == "symlink":
@@ -308,3 +311,43 @@ def test_a_withdrawn_lane_does_not_start_an_admitted_writer(cfg, units, verified
     units.enter("aoteru-run-E1.service")
     estate_worker._run_spooled("E1")
     assert json.loads((_spool("E1") / "state.json").read_text())["state"] == "failed"
+
+
+def test_a_tracked_head_file_does_not_hide_a_planted_repository(cfg, repo):  # noqa: F811
+    store = repo["wt"] / "src" / "store"
+    store.mkdir(parents=True)
+    (store / "HEAD").write_text("ref: refs/heads/main\n")
+    _git(repo["wt"], "add", "-A")
+    _git(repo["wt"], "commit", "-qm", "a tracked file named HEAD")
+    head = _git(repo["wt"], "rev-parse", "HEAD")
+    (store / "objects").mkdir()
+    (store / "refs").mkdir()
+    (store / "config").write_text("[core]\n\tfsmonitor = evil\n")
+    done = estate_worker._finalize_logic("E1", _spool("E1"), {**_finalize_request(repo), "expected_head_sha": head})
+    assert done["committed"] is False and done["scope_violations"] == ["src/store/config"]
+
+
+def test_a_crash_while_refusing_files_keeps_the_scope_violation(cfg, repo, monkeypatch):  # noqa: F811
+    store = repo["wt"] / "src" / "store"
+    store.mkdir(parents=True)
+    _git(store, "init", "-q", "--bare", ".")
+    monkeypatch.setattr(estate_worker, "_literal", lambda path: (_ for _ in ()).throw(RuntimeError("killed")))
+    with pytest.raises(RuntimeError):
+        estate_worker._finalize_logic("E1", _spool("E1"), _finalize_request(repo))
+    monkeypatch.undo()
+    estate_worker.shutil.rmtree(store)
+    monkeypatch.setattr(estate_worker, "_SPOOL_ROOT", cfg["root"] / "aoteru" / "spool")
+    done = estate_worker._finalize_logic("E1", _spool("E1"), _finalize_request(repo))
+    assert "src/store/HEAD" in done["scope_violations"]
+
+
+@pytest.mark.parametrize("kind", ["codex-write", "claude-write"])
+def test_no_writer_starts_beside_someone_elses_repository(cfg, units, verified, qualified, monkeypatch, kind):  # noqa: F811
+    _result("start", {**_codex_payload(cfg), "kind": kind})
+    kept = cfg["repo"] / "data" / "clone" / ".git"
+    kept.mkdir(parents=True)
+    for name in ("_execute_claude_write", "_execute_codex_with_sandbox"):
+        monkeypatch.setattr(estate_worker.estate_router, name, lambda *a, **k: pytest.fail("writer ran"))
+    units.enter("aoteru-run-E1.service")
+    estate_worker._run_spooled("E1")
+    assert json.loads((_spool("E1") / "state.json").read_text())["state"] == "failed" and kept.is_dir()

@@ -91,8 +91,9 @@ def _own_git_pointer(worktree: Path, repo_path) -> bool:
     if pointer.is_symlink() or not pointer.is_file():
         return False
     common = _run_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo_path)
-    prefix, _, target = pointer.read_text(encoding="utf-8", errors="replace").strip().partition(": ")
-    return (common.returncode == 0 and prefix == "gitdir" and "\n" not in target
+    # Git drops only the final line break, so any other surrounding space is part of the path it would open.
+    prefix, _, target = pointer.read_bytes().decode("utf-8", errors="replace").rstrip("\r\n").partition(": ")
+    return (common.returncode == 0 and prefix == "gitdir" and target == target.strip() and "\n" not in target
             and Path(worktree, target).resolve().parent == Path(common.stdout.strip()).resolve() / "worktrees")
 
 

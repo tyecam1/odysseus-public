@@ -31,7 +31,7 @@ The Claude Code CLI and the kernel enforce the boundary, not the prompt (`_claud
 | The worktree's `.git` pointer is replaced | Every worktree verification reads the pointer as a file and refuses it before git runs there |
 | The writer commits, or plants a git hook | The shared git directory and the worktree's `.git` file are read-only to commands and denied to the file tools |
 | The writer plants a repository whose filters run when git later reads the worktree unsandboxed | For either writer, the finaliser deletes nested git data and refuses a repository without a `.git` name, before anything is staged, and records a scope violation that a retry keeps |
-| The sandbox is missing or a command opts out | The CLI refuses to start without the sandbox and ignores opt-out requests; the lane is unavailable without `bwrap`, `socat` and the probed CLI version |
+| The sandbox is missing or a command opts out | The CLI refuses to start without the sandbox and ignores opt-out requests; the lane is unavailable without `bwrap`, `socat` and at least the probed CLI version |
 | The lane is withdrawn | The worker checks its own host's registry entry before each start |
 | Backend secrets in the environment | The writer gets a closed list of variables |
 
@@ -59,7 +59,8 @@ A scratch linked worktree and a script that tried each escape:
 - Commands can read system files outside the hidden directories, and git history.
 - A command can create a repository inside the worktree. That is what the finaliser's clean-up is for.
 - A write that hits the usage limit part-way leaves a dirty worktree and the existing recovery debt, as a Codex one does.
-- The registered repositories have no submodules. The clean-up would delete the git pointer of an initialised one.
+- A writer does not start in a worktree that already contains another git repository, an initialised submodule included,
+  because the clean-up would treat it as the writer's. The registered repositories have no submodules.
 - One write is bounded by 30 minutes, 200 turns and the CLI's own spend estimate (15 USD at API prices), not by the run's
   token ceiling. Cache reads are metered at a tenth, above their price.
 - The task text and the writer's report are stored with the execution, as they are for Codex.

@@ -2148,8 +2148,9 @@ def _claude_write_available() -> tuple[bool, str]:
     if missing:
         return False, "missing: " + ", ".join(missing)
     try:
-        shown = subprocess.run([str(launcher), "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                               timeout=10, env={"HOME": str(Path.home()), "PATH": _claude_write_path()}).stdout
+        probe = subprocess.run([str(launcher), "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               timeout=10, env={"HOME": str(Path.home()), "PATH": _claude_write_path()})
+        shown = probe.stdout if probe.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         shown = ""
     version = re.match(r"(\d+)\.(\d+)\.(\d+)\b", shown.strip())
@@ -2270,7 +2271,7 @@ def _execute_claude_write(objective: str, *, cwd: str, timeout: float = 1800.0,
              "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--max-turns", "200", "--max-budget-usd", "15",
              "--append-system-prompt", _CLAUDE_WRITE_BRIEF],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, start_new_session=True, cwd=str(worktree), env=env,
+            text=True, encoding="utf-8", errors="replace", start_new_session=True, cwd=str(worktree), env=env,
         )
         result["executed"] = True
         if on_started is not None:
