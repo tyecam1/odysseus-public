@@ -332,6 +332,7 @@ def _verb_health(payload: dict) -> dict:
         raise WorkerError("bad_request", "health payload must be empty")
     reachable, _models, ollama_error = _ollama_inventory()
     codex_available, codex_detail = estate_router._codex_available()
+    claude_write_available, claude_write_detail = estate_router._claude_write_available()
     glm_launcher = estate_router._glm_launcher_path()
     glm_available = glm_launcher.is_file() and os.access(glm_launcher, os.X_OK)
     flash_launcher = estate_router._glm_variant_launcher_path("flash")
@@ -344,6 +345,7 @@ def _verb_health(payload: dict) -> dict:
     return {
         "ollama": {"reachable": reachable, "base_url": _OLLAMA_BASE, "error": ollama_error},
         "codex": {"available": codex_available, "detail": codex_detail},
+        "claude-write": {"available": claude_write_available, "detail": claude_write_detail},
         "glm": {"available": glm_available,
                 "detail": "launcher present" if glm_available else "launcher missing or not executable"},
         "glm-flash": {"available": flash_available,
@@ -428,6 +430,8 @@ def _verb_inventory(payload: dict) -> dict:
             "glm": glm_available,
             "glm-flash": flash_available,
             "codex-write": codex_available and _detached_spawn_verified() and _write_prerequisites_ok(),
+            "claude-write": (estate_router._claude_write_available()[0] and _detached_spawn_verified()
+                             and _write_prerequisites_ok()),
         },
         "repos": repos,
         "hardware": _hardware(),
@@ -451,6 +455,13 @@ def _timeout(payload: dict, default: float) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
         raise WorkerError("bad_request", "timeout_s must be a positive number")
     return float(value)
+
+
+def _qualified_here(executor: str) -> bool:
+    """Whether this host's own registry entry lists the executor, so removing it there is enough to stop it."""
+    host = next((entry for entry in estate_router._load_yaml("estate").get("hosts", [])
+                 if entry.get("id") == estate_router.current_host_id()), None)
+    return bool(host) and executor in estate_router.host_static_state(host)["qualified_executors"]
 
 
 def _verb_execute(payload: dict) -> dict:
@@ -505,11 +516,8 @@ def _verb_execute(payload: dict) -> dict:
     if kind == "claude-readonly":
         if not isinstance(objective, str):
             raise WorkerError("bad_request", "claude-readonly objective must be a string")
-        host_id = estate_router.current_host_id()
-        host = next((entry for entry in estate_router._load_yaml("estate").get("hosts", [])
-                     if entry.get("id") == host_id), None)
-        if "claude" not in (estate_router.host_static_state(host)["qualified_executors"] if host else []):
-            raise WorkerError("executor_unqualified", f"executor 'claude' not qualified on {host_id!r}")
+        if not _qualified_here("claude"):
+            raise WorkerError("executor_unqualified", f"executor 'claude' not qualified on {estate_router.current_host_id()!r}")
         # No repo cwd: the claude advisory lane runs tool-less by design.
         return estate_router.execute_claude(objective, timeout=timeout_s)
     raise WorkerError("bad_request", f"unsupported execute kind {kind!r}")
@@ -666,7 +674,7 @@ STARTING_STALE_SECONDS = 60
 SPOOL_COMPACT_AFTER_RELEASE_SECONDS = 7 * 24 * 60 * 60
 _DEFAULT_PREPARE_WAIT_S = 90.0
 _DEFAULT_GIT_UNIT_WAIT_S = 120.0
-_WRITE_KINDS = frozenset({"codex-write"})
+_WRITE_KINDS = frozenset({"codex-write", "claude-write"})
 _DECISION_FS_PROBED: dict = {}
 _CURRENT_DEADLINE_S = _PerCall(value=None)
 
@@ -1070,13 +1078,15 @@ def _validate_start(payload: dict) -> None:
             raise WorkerError("bad_request", "noop-sleep is available only in worker self-test mode")
         _timeout(payload, 1.0)
         return
-    if kind != "codex-write":
+    if kind not in _WRITE_KINDS:
         raise WorkerError("bad_request", f"unsupported start kind {kind!r}")
+    if kind == "claude-write" and not _qualified_here(kind):
+        raise WorkerError("executor_unavailable", f"executor {kind!r} not qualified on {estate_router.current_host_id()!r}")
     lease = payload.get("lease")
     if not isinstance(lease, dict) or not isinstance(lease.get("lease_id"), str):
-        raise WorkerError("bad_request", "codex-write start requires a lease")
+        raise WorkerError("bad_request", f"{kind} start requires a lease")
     if not isinstance(payload.get("objective"), str):
-        raise WorkerError("bad_request", "codex-write start requires objective")
+        raise WorkerError("bad_request", f"{kind} start requires objective")
     _timeout(payload, 1800.0)
     verified = _worktree_verification(payload.get("repo_id"), lease.get("worktree_path"), lease.get("branch"))
     if not verified["ok"]:
@@ -1239,7 +1249,7 @@ def _run_spooled(execution_id: str) -> int:
             on_started(os.getpid())
             time.sleep(_timeout(request, 1.0))
             result = {"ok": True, "output": "noop-sleep complete", "provider": "selftest"}
-        elif kind == "codex-write":
+        elif kind in _WRITE_KINDS:
             lease = request.get("lease") or {}
             # Re-check AFTER winning the execute decision: the tree must still
             # be clean at the admitted HEAD, or the writer never runs.
@@ -1254,14 +1264,25 @@ def _run_spooled(execution_id: str) -> int:
                     or (lease.get("expected_head_sha") and now_verified.get("head_sha") != lease["expected_head_sha"]):
                 raise WorkerError("authority_denied", "worktree changed between admission and runner start; "
                                                       "writer not run")
-            result = estate_router._execute_codex_with_sandbox(
-                request.get("objective", ""),
-                sandbox="workspace-write",
-                provider="codex",
-                timeout=_timeout(request, 1800.0),
-                cwd=lease.get("worktree_path"),
-                on_started=on_started,
-            )
+            if _nested_git(str(lease.get("worktree_path"))):
+                # The finaliser removes nested git data as the writer's. One that was here first may hold someone's work.
+                raise WorkerError("authority_denied", "the worktree already contains another git repository; writer not run")
+            if kind == "claude-write" and not _qualified_here(kind):
+                raise WorkerError("executor_unavailable", "claude-write was withdrawn on this host; writer not run")
+            if kind == "claude-write":
+                result = estate_router._execute_claude_write(
+                    request.get("objective", ""), cwd=lease.get("worktree_path"),
+                    timeout=_timeout(request, 1800.0), on_started=on_started,
+                )
+            else:
+                result = estate_router._execute_codex_with_sandbox(
+                    request.get("objective", ""),
+                    sandbox="workspace-write",
+                    provider="codex",
+                    timeout=_timeout(request, 1800.0),
+                    cwd=lease.get("worktree_path"),
+                    on_started=on_started,
+                )
         else:
             raise WorkerError("bad_request", f"unsupported spooled kind {kind!r}")
     except Exception as exc:
@@ -1558,6 +1579,50 @@ def _literal(path_: str) -> str:
     return ":(literal)" + path_
 
 
+def _remove_nested_git(path: str, record: Path) -> list[str]:
+    """Delete every `.git` entry below the worktree root and return their paths, with the violations `record` keeps from
+    an interrupted attempt. The root's own pointer is never touched.
+
+    The runner starts no writer where one already exists, so any found here is that writer's. The files around it stay,
+    and the normal scope rules then decide on them. One that cannot be removed stops the finalisation before git runs."""
+    found = [name for name in _json_read(record).get("violations", []) if isinstance(name, str)]
+    for entry in _nested_git(path):
+        found.append(entry.relative_to(path).as_posix())
+        _json_write(record, {"violations": sorted(set(found))})        # before the deletion, so a crash cannot lose it
+        try:
+            shutil.rmtree(entry) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
+        except OSError as exc:
+            raise WorkerError("authority_denied", f"nested git data could not be removed: {found[-1]}") from exc
+    return sorted(set(found))
+
+
+def _nested_git(path: str) -> list[Path]:
+    """Every `.git` entry below the worktree root, found without running git."""
+    found = []
+    for root, dirs, files in os.walk(path, onerror=_raise_walk_error):
+        if ".git" not in dirs and ".git" not in files:
+            continue
+        if root == path:
+            dirs[:] = [name for name in dirs if name != ".git"]
+            continue
+        found.append(Path(root, ".git"))
+        dirs[:] = [name for name in dirs if name != ".git"]
+    return found
+
+
+def _bare_repositories(path: str, changed: list[str]) -> set[str]:
+    """Directories holding a change and laid out as a git repository without a `.git` name. Git would commit one as plain
+    files and then use its configuration for anyone who runs git inside it, so its files are refused like out-of-scope
+    ones."""
+    parents = {parent for item in changed for parent in Path(item).parents if parent != Path(".")}
+    return {parent.as_posix() for parent in parents if Path(path, parent, "HEAD").is_file()
+            and Path(path, parent, "objects").is_dir() and Path(path, parent, "refs").is_dir()}
+
+
+def _raise_walk_error(exc: OSError) -> None:
+    raise WorkerError("authority_denied", "the worktree could not be read completely before finalisation") from exc
+
+
 def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
     path = str(Path(request["worktree_path"]).resolve())
     branch, expected = request["branch"], request["expected_head_sha"]
@@ -1567,6 +1632,7 @@ def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
     denied = [p_ for p_ in request.get("denied_paths") or [] if isinstance(p_, str)]
     scoped = bool(allowed or denied)
     violations: set[str] = set()
+    planted: list[str] = []
 
     def _trim(value) -> str:
         if isinstance(value, bytes):
@@ -1612,6 +1678,10 @@ def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
         status = _run(["status", "--porcelain"])
         return status.returncode == 0 and not status.stdout.strip()
 
+    # Before git reads the tree: a repository planted inside it would be staged as a gitlink, and git then runs that
+    # repository's own configured filters, outside the writer's sandbox.
+    refused = spool / "finalize" / "refused.json"
+    planted = _remove_nested_git(path, refused)
     for _round in range(4):
         proven = read_decision(commit_record)
         head = _head()
@@ -1620,6 +1690,7 @@ def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
                 return {"outcome": "finalized", "committed": True, "adopted": True,
                         "commit_sha": head, "parent_sha": proven.get("parent_sha"),
                         "dirty_paths": proven.get("dirty_paths", []),
+                        **({"scope_violations": proven["scope_violations"]} if "scope_violations" in proven else {}),
                         "push": _exact_commit_push(path, head, branch)}
             return _failure({"outcome": "authority_denied", "reason": "history moved after the recorded finalize commit"})
         if head != expected:
@@ -1631,14 +1702,18 @@ def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
         if status.returncode != 0:
             return _failure({"outcome": "authority_denied", "reason": "git status failed"})
         entries = _parse_status_z(status.stdout)
-        if scoped:
-            bad = [e for e in entries if any(_scope_violation(p_, allowed, denied)
-                                              for p_ in (e["path"], e["orig"]) if p_)]
+        stores = _bare_repositories(path, [e["path"] for e in entries])
+        if scoped or stores:
+            bad = [e for e in entries if any(
+                (scoped and _scope_violation(p_, allowed, denied)) or any(p_.startswith(store + "/") for store in stores)
+                for p_ in (e["path"], e["orig"]) if p_)]
+            violations.update(p_ for entry in bad for p_ in (entry["path"], entry["orig"]) if p_)
+            if bad:
+                _json_write(refused, {"violations": sorted({*violations, *planted})})
             for entry in bad:
                 for p_ in (entry["path"], entry["orig"]):
                     if not p_:
                         continue
-                    violations.add(p_)
                     if _run(["cat-file", "-e", f"HEAD:{p_}"]).returncode == 0:
                         _run(["restore", "--source=HEAD", "--staged", "--worktree", "--", _literal(p_)])
                     else:
@@ -1649,7 +1724,7 @@ def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
             if bad:
                 continue          # re-read the tree: only in-scope changes may remain
         dirty_paths = sorted({p_ for e in entries for p_ in (e["path"], e["orig"]) if p_})
-        extra = {"scope_violations": sorted(violations)} if scoped else {}
+        extra = {"scope_violations": sorted({*violations, *planted})} if scoped or planted or violations else {}
         if not dirty_paths:
             if _head() != expected or read_decision(commit_record) is not None:
                 # A concurrent same-execution attempt committed between our
@@ -1679,7 +1754,7 @@ def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
         if parent != expected:
             return _failure({"outcome": "finalize_ambiguous", "head": sha, "parent": parent, "trailer_matches": True})
         decide_once(commit_record, {"commit_sha": sha, "parent_sha": parent,
-                                    "dirty_paths": dirty_paths, "at": _utcnow()})
+                                    "dirty_paths": dirty_paths, "at": _utcnow(), **extra})
         return {"outcome": "finalized", "committed": True, "adopted": False, "commit_sha": sha,
                 "parent_sha": parent, "dirty_paths": dirty_paths, **extra,
                 "push": _exact_commit_push(path, sha, branch)}

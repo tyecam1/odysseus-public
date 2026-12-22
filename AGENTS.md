@@ -50,7 +50,8 @@ This is the single statement of who decides that work in **Odysseus, Misumi and 
 closed or superseded. Other documents should point here instead of restating it.
 
 1. Deterministic checks pass on the exact head or evidence (required checks, tests, lint).
-2. The newest Sol verifies that exact head or evidence.
+2. The newest Sol verifies that exact head or evidence. While Codex is out of usage the newest standard GLM does this
+   instead, and its record gives the reason and the stated reset time (ISO 8601) in `sol_unavailable`.
 3. The newest Opus decides. **Yes:** do it and record both verdicts once. **No:** apply Opus's smallest fix and run
    the chain again.
 
@@ -65,15 +66,19 @@ consent, publishing or releasing outside the repositories, and physical work.
 **Keep handling central and light.** One rule, in one place, with one owner. Before adding a gate, card, debt type,
 document or exception, change the existing one and remove what it replaces. Duplicated or conflicting rules are defects.
 
-Cheaper qualified reviewers (Haiku, Terra, GLM) remain available for bounded sub-checks; they do not replace steps 2
-and 3. Model currency and review-only exceptions stay owned by `docs/aoteru-model-host-routing-contract.md` and
+A change to security, privacy, credentials, or approval or write authority needs more when GLM took step 2: the newest
+Opus makes a separate adversarial security pass before step 3, and Sol checks the merged change once Codex is back.
+That later check holds nothing up; what it finds is fixed as new work.
+
+Cheaper qualified reviewers (Haiku, Terra, GLM) otherwise remain available for bounded sub-checks; they do not replace
+steps 2 and 3. Model currency and review-only exceptions stay owned by `docs/aoteru-model-host-routing-contract.md` and
 `docs/subscription-model-currency-policy.md`. This is policy, not proof that every route is wired in the runtime.
 
 **Usage-limit failover:** For a verified Codex quota/usage-limit response, do not
 park otherwise eligible work until reset. Apply the existing routing contract's
-"Codex usage-limit → GLM failover" section: prefer an actually qualified GLM
-implementation/review lane with the same task scope and lease; if unavailable,
-continue independent deterministic/other qualified work and preserve the exact
+"Codex usage-limit → GLM failover" section: once the live usage
+reading confirms the limit, writes move to the qualified `claude-write` lane and
+reviews to qualified GLM, with the same task scope and lease; if neither is available, continue independent deterministic/other qualified work and preserve the exact
 review debt. Never treat an unmerged GLM candidate, launcher smoke test,
 alias name, or credential discovery as worker qualification.
 

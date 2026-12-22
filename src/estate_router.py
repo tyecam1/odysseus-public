@@ -1911,6 +1911,43 @@ def _claude_model_alias() -> str:
     return alias if isinstance(alias, str) and alias.strip() else "sonnet"
 
 
+def _claude_lane_dirs() -> Optional[tuple[Path, Path]]:
+    """The Odysseus-owned (config, empty cwd) directories of the Claude lanes, or None when not writable."""
+    lane_home = Path.home() / ".cache" / "aoteru" / "claude-lane"
+    config_dir, lane_cwd = lane_home / "config", lane_home / "cwd"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    lane_cwd.mkdir(parents=True, exist_ok=True)
+    try:
+        (config_dir / "settings.json").write_text('{"disableAllHooks": true}\n')
+    except OSError:
+        return None
+    link = config_dir / ".credentials.json"
+    if not link.exists():
+        try:
+            link.symlink_to(Path.home() / ".claude" / ".credentials.json")
+        except OSError:
+            pass  # the login check reports auth_failed if the login is unreachable
+    return config_dir, lane_cwd
+
+
+def _claude_login_attested(launcher: Path, cwd: Path, env: dict, timeout: float) -> bool:
+    """Whether the CLI itself attests a first-party subscription login (never an API key)."""
+    import subprocess
+    try:
+        auth = subprocess.run(
+            [str(launcher), "auth", "status"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            timeout=min(5.0, timeout), cwd=cwd, env=env,
+        )
+        status = json.loads(auth.stdout) if auth.returncode == 0 else None
+    except (ValueError, subprocess.TimeoutExpired):
+        status = None
+    return (isinstance(status, dict) and status.get("loggedIn") is True
+            and status.get("authMethod") == "claude.ai" and status.get("apiProvider") == "firstParty"
+            and isinstance(status.get("subscriptionType"), str) and bool(status["subscriptionType"].strip())
+            and not status.get("apiKeySource"))
+
+
 def execute_claude(objective: str, *, timeout: float = 120.0, role: str = "sonnet") -> dict:
     """One bounded planning/advisory call through the unmodified official
     Claude Code CLI under the host's existing subscription login. No tools,
@@ -1964,36 +2001,13 @@ def execute_claude(objective: str, *, timeout: float = 120.0, role: str = "sonne
             outcome["error_code"] = "launcher_missing"
             return {**base, "ok": False, "executed": False, "error_code": "launcher_missing",
                     "error": "claude CLI is missing or not executable"}
-        lane_home = Path.home() / ".cache" / "aoteru" / "claude-lane"
-        config_dir = lane_home / "config"
-        lane_cwd = lane_home / "cwd"
-        config_dir.mkdir(parents=True, exist_ok=True)
-        lane_cwd.mkdir(parents=True, exist_ok=True)
-        try:
-            (config_dir / "settings.json").write_text('{"disableAllHooks": true}\n')
-        except OSError:
+        lane = _claude_lane_dirs()
+        if lane is None:
             return {**base, "ok": False, "executed": False, "error_code": "launcher_missing",
                     "error": "claude lane config directory is not writable"}
-        link = config_dir / ".credentials.json"
-        if not link.exists():
-            try:
-                link.symlink_to(Path.home() / ".claude" / ".credentials.json")
-            except OSError:
-                pass  # typed auth_failed below if the login is unreachable
+        config_dir, lane_cwd = lane
         lane_env = {**os.environ, "CLAUDE_CONFIG_DIR": str(config_dir)}
-        try:
-            auth = subprocess.run(
-                [str(launcher), "auth", "status"], stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-                timeout=min(5.0, timeout), cwd=lane_cwd, env=lane_env,
-            )
-            status = json.loads(auth.stdout) if auth.returncode == 0 else None
-        except (ValueError, subprocess.TimeoutExpired):
-            status = None
-        if (not isinstance(status, dict) or status.get("loggedIn") is not True
-                or status.get("authMethod") != "claude.ai" or status.get("apiProvider") != "firstParty"
-                or not isinstance(status.get("subscriptionType"), str)
-                or not status["subscriptionType"].strip() or status.get("apiKeySource")):
+        if not _claude_login_attested(launcher, lane_cwd, lane_env, timeout):
             outcome["error_code"] = "auth_failed"
             return {**base, "ok": False, "executed": False, "error_code": "auth_failed",
                     "error": "Claude Code did not attest a first-party Claude subscription login"}
@@ -2102,6 +2116,217 @@ def execute_claude(objective: str, *, timeout: float = 120.0, role: str = "sonne
     finally:
         if health.get("outcome_id"):
             _record_provider_outcome(outcome, health["outcome_id"])
+
+
+_CLAUDE_WRITE_BRIEF = (
+    "You are running unattended in a leased, sandboxed git worktree. Shell commands have no network and can write only "
+    "inside the worktree. Do not commit, push or switch branches: leave your changes uncommitted, and the backend checks "
+    "their scope and commits them. `python` on PATH is the project's test environment. Finish by reporting what you "
+    "changed, the tests you ran with their results, and anything you could not do.")
+
+
+def _claude_write_path() -> str:
+    """The writer's whole PATH: the backend's own Python environment, the user's launchers, then the system."""
+    return ":".join([str(Path(sys.executable).parent), str(_claude_launcher_path().parent),
+                     "/usr/local/bin", "/usr/bin", "/bin"])
+
+
+_CLAUDE_WRITE_MIN_CLI = (2, 1, 354)      # the version whose boundary was probed; an older one may ignore a setting
+
+
+def _claude_write_available() -> tuple[bool, str]:
+    """The CLI, new enough, and both programs its Linux sandbox needs. Otherwise there is no write lane: never an
+    unsandboxed one."""
+    import os
+    import shutil
+    import subprocess
+    launcher = _claude_launcher_path()
+    missing = [] if launcher.is_file() and os.access(launcher, os.X_OK) else ["claude"]
+    if sys.platform != "linux":
+        missing.append("linux")
+    missing += [name for name in ("bwrap", "socat") if shutil.which(name, path=_claude_write_path()) is None]
+    if missing:
+        return False, "missing: " + ", ".join(missing)
+    try:
+        probe = subprocess.run([str(launcher), "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               timeout=10, env={"HOME": str(Path.home()), "PATH": _claude_write_path()})
+        shown = probe.stdout if probe.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        shown = ""
+    version = re.match(r"(\d+)\.(\d+)\.(\d+)\b", shown.strip())
+    if version is None or tuple(map(int, version.groups())) < _CLAUDE_WRITE_MIN_CLI:
+        return False, "claude CLI is older than " + ".".join(map(str, _CLAUDE_WRITE_MIN_CLI)) + " or its version is unreadable"
+    return True, "launcher and sandbox present"
+
+
+def _claude_write_settings(worktree: Path, git_dir: Path, scratch: Path) -> dict:
+    """The writer's boundary, enforced by the CLI and the kernel and never by the prompt (evidence:
+    docs/runtime-work-packages/2026-12-22-claude-write-lane.md). File tools stay inside the worktree. Shell commands
+    run in a sandbox with no network, see nothing in the home, shared temporary, runtime or data directories except the
+    worktree, its git data, the test environment and this call's own temporary directory, and cannot write git data, so
+    the writer can neither commit nor plant a hook. The CLI refuses to start without the sandbox, and a command cannot
+    opt out of it."""
+    shared = ("/home", "/tmp", "/var/tmp", "/run/user", "/mnt", "/media", "/srv", "/opt")
+    hidden = sorted({str(Path.home()), *(place for place in shared if Path(place).is_dir())})
+    readable = [str(path) for path in (worktree, git_dir, Path(sys.prefix), Path(sys.base_prefix), scratch)]
+    return {
+        "disableAllHooks": True,
+        "permissions": {"blockReadsOutsideWorkingDirectories": True, "disableBypassPermissionsMode": "disable",
+                        # the shell sandbox does not cover the file tools, so git data is denied to them separately
+                        "deny": ["WebFetch", "WebSearch", f"Edit(/{worktree}/.git)", "Edit(**/.git)", "Edit(**/.git/**)",
+                                 f"Edit(/{git_dir}/**)"]},
+        "sandbox": {
+            "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+            "autoAllowBashIfSandboxed": True,
+            "filesystem": {"denyRead": hidden, "allowRead": readable,
+                           "denyWrite": [str(git_dir), str(worktree / ".git")]},
+            "network": {"allowedDomains": [], "deniedDomains": ["*"]},
+        },
+    }
+
+
+def _remove_stale_scratch(older_than: float = 86400.0) -> None:
+    """Delete this user's own writer directories that a cancelled call could not remove (no write runs for a day)."""
+    import os
+    import shutil
+    import time
+    for place in Path("/tmp").glob("aoteru-write-*"):
+        try:
+            found = place.lstat()
+            if place.is_symlink() or found.st_uid != os.getuid() or time.time() - found.st_mtime < older_than:
+                continue
+            shutil.rmtree(place, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def _claude_write_failure(text: str, status=None) -> tuple[str, str]:
+    """(error_code, bounded message) from the CLI's own error text. Never repeats that text: it can quote the task."""
+    limit = re.search(r"hit your [\w' -]{0,40}limit|usage limit|quota (?:exhausted|exceeded)", text, re.I)
+    if limit:
+        clock = re.search(r"resets?\D{0,20}(\d{1,2}(?::\d{2})?\s*[ap]m)", text[limit.start():], re.I)
+        stamp = clock[1].replace(" ", "") if clock else ""
+        if stamp and ":" not in stamp:
+            stamp = stamp[:-2] + ":00" + stamp[-2:]
+        return "quota_exhausted", "claude CLI reports a usage limit" + (f"; try again at {stamp}" if stamp else "")
+    status = status if type(status) is int else None
+    if status in {401, 403} or re.search(r"oauth|failed to authenticate|not logged in|login required|unauthorized", text, re.I):
+        return "auth_failed", "claude CLI could not authenticate"
+    if status == 429 or re.search(r"rate.limit|too many requests", text, re.I):
+        return "rate_limited", "claude CLI was rate limited"
+    return "nonzero_exit", "claude CLI returned an error"
+
+
+def _execute_claude_write(objective: str, *, cwd: str, timeout: float = 1800.0,
+                          on_started: Optional[Callable[[int], None]] = None) -> dict:
+    """The Claude counterpart of the Codex workspace-write launch. Only the lease-gated worker runner calls it, after
+    it has re-verified the worktree; scope checks, the commit and the lease stay with that lane."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+    import time
+    base = {"provider": "claude", "concrete_model": None}
+    if not isinstance(objective, str) or not objective.strip():
+        return {**base, "ok": False, "executed": False, "error_code": "nonzero_exit",
+                "error": "claude objective must be a non-empty string"}
+    health = provider_allows_dispatch("claude", launch_timeout=timeout) if os.getenv("DATABASE_URL") else {
+        "allowed": False, "reason": "provider claude: authoritative DATABASE_URL required", "state": "unknown"}
+    if not health["allowed"]:
+        return {**base, "ok": False, "executed": False, "error": health["reason"]}
+    started = time.monotonic()
+    result = {**base, "ok": False, "executed": False, "state": "failed", "exit_code": None}
+    scratch = None
+
+    def fail(code: str, error: str, **extra) -> dict:
+        result.update(ok=False, error_code=code, error=error, latency_ms=int((time.monotonic() - started) * 1000), **extra)
+        return result
+
+    try:
+        available, detail = _claude_write_available()
+        lane = _claude_lane_dirs() if available else None
+        if lane is None:
+            return fail("launcher_missing", f"claude write lane unavailable: {detail if not available else 'config not writable'}")
+        config_dir, lane_cwd = lane
+        launcher, worktree = _claude_launcher_path(), Path(cwd).resolve(strict=True)
+        git_dir = subprocess.run(["git", "-C", str(worktree), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                 capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+        _remove_stale_scratch()
+        scratch = Path(tempfile.mkdtemp(prefix="aoteru-write-", dir="/tmp"))     # short: tests open sockets below it
+        # A closed environment: the backend's own variables (database, tokens) never reach the writer.
+        env = {key: os.environ[key] for key in ("LANG", "LC_ALL", "USER", "LOGNAME", "TZ") if os.environ.get(key)}
+        env.update(HOME=str(Path.home()), PATH=_claude_write_path(), CLAUDE_CONFIG_DIR=str(config_dir),
+                   DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1",
+                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", GIT_OPTIONAL_LOCKS="0",
+                   TMPDIR=str(scratch), CLAUDE_CODE_TMPDIR=str(scratch),
+                   # card text is data: an "@path" in it is not expanded, and no account connector is loaded
+                   CLAUDE_CODE_DISABLE_FILE_MENTIONS="1", ENABLE_CLAUDEAI_MCP_SERVERS="false")
+        if not _claude_login_attested(launcher, lane_cwd, env, timeout):
+            return fail("auth_failed", "Claude Code did not attest a first-party Claude subscription login")
+        model = _claude_model_alias()
+        proc = _spawn_advisory_backend(
+            [str(launcher), "--print", "--output-format", "json", "--model", model, "--effort", "high",
+             "--permission-mode", "acceptEdits", "--tools", "Read,Edit,Write,Glob,Grep,Bash",
+             "--setting-sources", "user", "--settings", json.dumps(_claude_write_settings(worktree, Path(git_dir), scratch)),
+             "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--max-turns", "200", "--max-budget-usd", "15",
+             "--append-system-prompt", _CLAUDE_WRITE_BRIEF],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", start_new_session=True, cwd=str(worktree), env=env,
+        )
+        result["executed"] = True
+        if on_started is not None:
+            on_started(proc.pid)
+        try:
+            stdout, stderr = proc.communicate(input=objective, timeout=max(1.0, timeout - (time.monotonic() - started)))
+        except subprocess.TimeoutExpired:
+            cleanup = _kill_process_tree(proc.pid, proc.pid)
+            try:
+                proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                cleanup = {**cleanup, "ok": False}
+            return fail("timeout", f"claude CLI timed out after {timeout}s", exit_code=proc.returncode,
+                        **({} if cleanup["ok"] else {"cleanup_incomplete": True,
+                                                     "cleanup_still_alive_pids": cleanup["still_alive_pids"]}))
+        result["exit_code"] = proc.returncode
+        try:
+            response = json.loads(stdout)
+        except (TypeError, ValueError):
+            response = None
+        if not isinstance(response, dict) or response.get("type") != "result":
+            if proc.returncode != 0:
+                return fail(*_claude_write_failure(stderr or ""))
+            return fail("bad_output", "claude CLI returned an invalid result object")
+        reported = response.get("modelUsage")
+        usage = {name: counts for name, counts in (reported if isinstance(reported, dict) else {}).items()
+                 if isinstance(counts, dict)}
+
+        def total(key: str) -> int:
+            return sum(counts[key] for counts in usage.values() if type(counts.get(key)) is int and counts[key] > 0)
+
+        if usage:
+            # A long session re-reads its cached context on every turn. Cache reads are charged at a tenth, above
+            # their price, so that one write does not consume a run's whole token budget.
+            result["provider_usage"] = {"inputTokens": total("inputTokens") + total("cacheCreationInputTokens")
+                                        + -(-total("cacheReadInputTokens") // 10), "outputTokens": total("outputTokens")}
+        text = response.get("result") if isinstance(response.get("result"), str) else ""
+        if proc.returncode != 0 or response.get("is_error") is not False:
+            return fail(*_claude_write_failure(text + "\n" + (stderr or ""), response.get("api_error_status")))
+        attested = [name for name in usage if model in name.lower()]
+        if not attested:
+            return fail("model_mismatch", f"claude result has no {model}-class model attestation",
+                        observed_models=[re.sub(r"[^A-Za-z0-9._-]", "", name)[:60] for name in list(usage)[:5]])
+        if not text.strip():
+            return fail("bad_output", "claude CLI returned an empty report")
+        result.update(ok=True, state="completed", output=text, concrete_model=attested[0],
+                      model_attestation="provider-usage-response", latency_ms=int((time.monotonic() - started) * 1000))
+        return result
+    except (OSError, subprocess.SubprocessError) as exc:
+        return fail("launcher_missing", f"claude write lane could not start: {type(exc).__name__}")
+    finally:
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
+        if health.get("outcome_id"):
+            _record_provider_outcome(result, health["outcome_id"])
 
 
 def _codex_write_authority(repo_id: str, host_id: str) -> dict:
@@ -2314,7 +2539,7 @@ _PAID_PROVIDER_FUNCTION_NAMES = {"codex": "execute_codex", "glm": "execute_glm",
                                  "glm-flash": "execute_glm_flash",
                                  "claude": "execute_claude"}
 # Stage 6: the write lane dispatches through the worker on route.host.
-_PAID_PROVIDER_WRITE_FUNCTION_NAMES = {"codex": "execute_write_via_worker"}
+_PAID_PROVIDER_WRITE_FUNCTION_NAMES = {"codex": "execute_write_via_worker", "claude": "execute_write_via_worker"}
 
 
 def _resolve_paid_provider(alias: Optional[str], *, explicit_provider: Optional[str] = None) -> dict:
@@ -2886,7 +3111,7 @@ def run_task(task: dict, *, packet_authority: Optional[dict] = None) -> dict:
                 repo_id = task.get("repo")
                 # Stage 6: the write executes on route.host through its
                 # worker. The lease holder must BE route.host (D4 restated),
-                # and codex-write must be qualified there -- never a
+                # and that provider's write lane must be qualified there -- never a
                 # fallback to this backend host.
                 host_id = route["route"].get("host")
                 host_entry = next((h for h in (route.get("hosts_checked") or [])
@@ -2895,8 +3120,8 @@ def run_task(task: dict, *, packet_authority: Optional[dict] = None) -> dict:
                     error = "implementation mode requires task.repo and an existing active write lease"
                 elif host_id is None:
                     error = "implementation route has no host"
-                elif "codex-write" not in (host_entry.get("qualified_executors") or []):
-                    error = f"executor 'codex-write' not qualified on {host_id!r}"
+                elif executor_name not in (host_entry.get("qualified_executors") or []):
+                    error = f"executor {executor_name!r} not qualified on {host_id!r}"
                 else:
                     from src.estate_write_lane import _lease_authority
                     authority = _lease_authority(repo_id, host_id)
@@ -2916,7 +3141,8 @@ def run_task(task: dict, *, packet_authority: Optional[dict] = None) -> dict:
                     }
                 result = provider_fn(paid_objective, repo_id=repo_id, host_id=host_id,
                                       decision_id=route["decision_id"],
-                                      subject=task.get("subject"), head_sha=task.get("head_sha"), function=task.get("function"))
+                                      subject=task.get("subject"), head_sha=task.get("head_sha"), function=task.get("function"),
+                                      **({"provider": provider_name} if provider_name != "codex" else {}))
                 if result.get("authority_denied"):
                     _update_decision_outcome(
                         route["decision_id"], status="blocked", deterministic_gate="fail",
@@ -2953,7 +3179,7 @@ def run_task(task: dict, *, packet_authority: Optional[dict] = None) -> dict:
                     # actually finishes, the same code path a fast
                     # completion below already went through.
                     reason = (
-                        f"implementation-mode Codex execution accepted on {route['route']['host']} "
+                        f"implementation-mode {provider_name.capitalize()} execution accepted on {route['route']['host']} "
                         "under the active repo lease -- poll GET /api/estate/run/{execution_id} "
                         "for the terminal result"
                     )

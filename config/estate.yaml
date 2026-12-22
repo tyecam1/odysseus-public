@@ -91,7 +91,7 @@ hosts:
     worker:
       enabled: true
       transport: local
-      qualified_executors: [deterministic, local, codex, codex-write, glm, glm-flash, claude]
+      qualified_executors: [deterministic, local, codex, codex-write, glm, glm-flash, claude, claude-write]
       # `claude-sonnet` additionally requires exact 5.5 and unattended
       # permission/billing evidence for the opted-in coordinator route.
       # Tools a card may require (`requires_web`, `requires_mcp`, `requires_zotero`); /lazyUsage
@@ -104,6 +104,7 @@ hosts:
         - docs/aoteru-p12-active-estate-convergence-evidence.md
         - docs/runtime-work-packages/2026-11-16-lazyusage-sonnet-coordinator-lab.md  # historical advisory evidence; Flash requires its own qualification
         - docs/runtime-work-packages/2026-11-18-claude-sonnet-lane-usage-collection.md  # claude subscription advisory lane, live-attested 2026-11-18
+        - docs/runtime-work-packages/2026-12-22-claude-write-lane.md  # claude-write: sandbox boundary probed 2026-12-22; /lazyUsage uses it only while Codex is out of usage
     tailscale: true  # cap/is-admin, cap/is-owner, cap/ssh on this node's identity
     inventoried_at: "2026-08-19"
     notes: >-

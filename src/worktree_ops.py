@@ -84,6 +84,19 @@ def _branch_exists(repo_path: Path, branch: str) -> bool:
     return result.returncode == 0
 
 
+def _own_git_pointer(worktree: Path, repo_path) -> bool:
+    """Whether the worktree's `.git` still leads to this repository. Read as a file, before any git command runs in the
+    worktree: git would load the configuration of whatever a replaced pointer names, filters included."""
+    pointer = worktree / ".git"
+    if pointer.is_symlink() or not pointer.is_file():
+        return False
+    common = _run_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo_path)
+    # Git drops only the final line break, so any other surrounding space is part of the path it would open.
+    prefix, _, target = pointer.read_bytes().decode("utf-8", errors="replace").rstrip("\r\n").partition(": ")
+    return (common.returncode == 0 and prefix == "gitdir" and target == target.strip() and "\n" not in target
+            and Path(worktree, target).resolve().parent == Path(common.stdout.strip()).resolve() / "worktrees")
+
+
 def verify_worktree(
     repo_id: str,
     worktree_path: str,
@@ -121,6 +134,10 @@ def verify_worktree(
                 "reason": "path is not a registered linked git worktree for this repo",
                 "code": "not_registered",
             }
+
+        if not _own_git_pointer(resolved_path, repo_path):
+            return {"ok": False, "reason": "the worktree's .git pointer does not lead to this repository",
+                    "code": "git_pointer_changed"}
 
         branch_result = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=resolved_path)
         if branch_result.returncode != 0:
