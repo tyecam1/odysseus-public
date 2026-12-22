@@ -3,7 +3,7 @@ artifact_type: agent-task
 task_schema: agent-task/v2
 task_id: 2026-12-01-pipeline-c3-visibility-backfill
 title: "Queue-visibility backfill + sweep periodic tick"
-status: ready
+status: "done"
 unblocked_after: "2026-12-01-pipeline-c1-merge-evaluator (merged to dev as PR #360, merge commit 7bbb607e92663540b2ccc340b0fc5823894b348e, 2026-12-09)"
 priority: high
 task_type: implementation
@@ -57,6 +57,18 @@ review_evidence:
   - verdict: "approve"
     reviewer_provider: "claude-opus-5-5"
     ref: "Opus decision 1210 on PR #381: INDEPENDENT REVIEW APPROVE (GET-only, owner-scoped queue route, dry-run); Sol gpt-6.2-sol on the I1 resolution at 2e20fdb9: one P1 on the PR description (corrected), P2 deferred (the shared stub no longer asserts the convert_fix callback)."
+  - ref: "opus-acceptance-c3-20261222"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "2e20fdb973937038543149e258ebb1e99ad3d67a"
+    execution_id: "9c886f28-c5ea-4440-a4ca-f7738bfe50a7"
+    verdict: "approve"
+    summary: "ACCEPT. Both done-when criteria are met by live evidence plus the merged code. Record against execution 9c886f28 and commit 2e20fdb9, merged as b44acea5. Automatic closure of superseded pull requests is not delivered and stays with the decision chain; it is not a done-when criterion."
+acceptance_evidence:
+  - accepted_by: "Opus (claude-opus-5-6), 2026-12-22, under AGENTS.md Decision authority"
+    execution_id: "9c886f28-c5ea-4440-a4ca-f7738bfe50a7"
+    commit_sha: "2e20fdb973937038543149e258ebb1e99ad3d67a"
+    merge_sha: "b44acea51ad4dcdb5b64bb06662b187bdd5ac384"
+    ref: "PR #381, merged as b44acea5. Queue: run 046e676d's listing at 73e85dc1 showed 36 open obsidian-phd pull requests, all card scans complete; rows are keyed by card id, so a card in two pull requests appears once. Read in process, not over HTTP; one frontier warning. Schedule: run 2ef50d40 swept at 00:45, 06:48 and 12:48Z on 2026-12-11 (none complete); run 046e676d's sweep completed on 2026-12-22 at 11:40Z with last_success_at and next_due_at recorded. Dry-run only; superseded pull requests are flagged, not closed automatically."
 ---
 
 > **Blocked (2026-12-02).** Waits for C1: it feeds the C1 evaluator. Move to ready only after the C1 change is merged to dev.
