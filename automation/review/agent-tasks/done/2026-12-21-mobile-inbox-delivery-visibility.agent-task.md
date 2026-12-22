@@ -3,7 +3,7 @@ artifact_type: agent-task
 task_schema: agent-task/v2
 task_id: 2026-12-21-mobile-inbox-delivery-visibility
 title: "Mobile inbox delivery visibility: per-route outcome record, an opt-in quiet daily check, and a guarded diagnostic publish"
-status: ready
+status: "done"
 priority: high
 task_type: implementation
 created_by: operator-directed-claude-code
@@ -49,6 +49,30 @@ outputs:
   - a guarded, off-by-default diagnostic publish per route
   - result document at result_path
 result_path: docs/runtime-work-packages/2026-12-21-mobile-inbox-delivery-visibility.md
+verification_evidence:
+  - result: "pass"
+    commit_sha: "4aaff5dae545b0a114d0de34e1cfbf6743bff873"
+    ref: "lab run_suite_sharded for odysseus#444, whose head is this commit, merged onto dev: 11473 passed, 0 failed, secret scan clean"
+    verified_by: "controller (claude-opus-5-6 session), 2026-12-22"
+review_evidence:
+  - ref: "sol-pr444-4aaff5da-20261222"
+    reviewer_provider: "gpt-6.2-sol"
+    commit_sha: "4aaff5dae545b0a114d0de34e1cfbf6743bff873"
+    execution_id: "092df0a5-b8df-4315-8fba-1d5403821c19"
+    verdict: "CHANGES_REQUIRED"
+    summary: "Sol on PR #444 at this commit: four P1 on replies and repeat offers in rare timings (a reply typed while a repeat is authored; an uncertain fallback send; the seven-day limit after a failed poll; a parked record that returns after cleanup)."
+  - ref: "opus-pr444-4aaff5da-20261222"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "4aaff5dae545b0a114d0de34e1cfbf6743bff873"
+    execution_id: "092df0a5-b8df-4315-8fba-1d5403821c19"
+    verdict: "approve"
+    summary: "Opus on PR #444 at this exact commit: SECURITY: CLEAR, MERGE: YES, card ACCEPT. No sequence found that approves something the owner did not approve. Sol's four P1 were weighed as follow-ups, not blockers."
+acceptance_evidence:
+  - accepted_by: "Opus (claude-opus-5-6), 2026-12-22, under AGENTS.md Decision authority"
+    execution_id: "092df0a5-b8df-4315-8fba-1d5403821c19"
+    commit_sha: "4aaff5dae545b0a114d0de34e1cfbf6743bff873"
+    merge_sha: "4c89f1672fcea69cfab319594e1a3e187f735424"
+    ref: "PR #444, deployed to the lab on 2026-12-22 at 10:13Z with the inbox healthy. Writer gpt-6.2-sol. All 21 cards of that morning's send were matched with notifications on the owner's phone by the controller before this version was deployed; that is an observation, not proof of delivery by the broker. Follow-ups go to the neighbouring inbox cards: bind the shared topic after an uncertain fallback send, file a refused early reply as open, and offer a card again after a failed save."
 ---
 
 ## Plan (written 2026-12-21 by the controller; step 0 is to verify it against HEAD)
