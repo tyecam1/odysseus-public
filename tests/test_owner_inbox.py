@@ -2719,6 +2719,446 @@ def test_historical_phone_formats_are_acknowledged_without_replay_or_model(home)
     assert all(row["out"] == "acknowledged:formats" and row["ack"] and row["format_ack"] for row in evidence)
 
 
+# ---- delivery observations, repeat offers and opt-in checks
+
+def delivery_item(rig):
+    return next(iter(rig.saved()["items"].values()))
+
+
+def active_offer(rig):
+    rig.open_one()
+    return delivery_item(rig)
+
+
+def private_line(home, filename, line):
+    path = home / filename
+    path.touch(mode=0o600)
+    path.write_text(f"{line}\n")
+    return path
+
+
+def test_delivery_records_partial_poll_results_without_topic_names(home, monkeypatch):
+    rig = two_way_rig(home)
+    rig.candidates = []
+
+    def fetch_topic(channel, url, since, timeout, mark_topic):
+        if url.endswith("/phd-approvals"):
+            raise TimeoutError("private transport details")
+        return []
+
+    monkeypatch.setattr(ib, "_fetch_topic", fetch_topic)
+    rig.phone.fetch = ib.fetch_two_way
+    rig.run(T0)
+    delivery = rig.saved()["delivery"]
+    assert {repo: delivery[repo]["poll"]["result"] for repo in ("odysseus", "obsidian-phd", "misumi")} == {
+        "odysseus": "ok", "obsidian-phd": "failed", "misumi": "not_polled",
+    }
+    assert delivery["obsidian-phd"]["poll"]["at"] == T0
+    assert "approvals" not in json.dumps(delivery) and "private transport details" not in json.dumps(delivery)
+
+
+def test_delivery_counts_each_owed_package_once(home):
+    rig = two_way_rig(home)
+    rig.candidates = many(8)
+    rig.run(T0)
+    assert rig.saved()["delivery"]["odysseus"]["suppressed"] == {"at": T0, "counts": {"batch_wait": 8}}
+    rig.run(NIGHT_TIME)
+    assert rig.saved()["delivery"]["odysseus"]["suppressed"]["counts"] == {"quiet_hours": 8}
+    assert not rig.phone.sent
+    rig.run(NEXT_MORNING)
+    record = rig.saved()["delivery"]["odysseus"]
+    assert record["publish"] == {"at": NEXT_MORNING, "result": "accepted"}
+    assert record["suppressed"]["counts"] == {"per_cycle_limit": 3}
+    assert len(rig.phone.sent) == ib.MAX_PACKAGES_PER_CYCLE
+    rig.run(NEXT_MORNING + 60)
+    assert rig.saved()["delivery"]["odysseus"]["suppressed"]["counts"] == {"deduplicated": 5}
+    rig.phone.say("no O1", NEXT_MORNING + 90, topic=f"{BASE}/odysseus-approvals")
+    rig.run(NEXT_MORNING + 120)
+    assert rig.saved()["delivery"]["odysseus"]["suppressed"]["counts"] == {"already_decided": 1, "deduplicated": 7}
+    assert "Thing" not in json.dumps(rig.saved()["delivery"])
+
+
+@pytest.mark.parametrize("result", ["failed", "refused", "ambiguous"])
+def test_package_publish_outcomes_preserve_retry_rules(home, result):
+    rig = two_way_rig(home)
+    send = rig.phone.send
+
+    def fail(channel, *args):
+        if result == "refused":
+            channel["_refused"].append(500)
+            return False
+        if result == "failed":
+            raise ConnectionRefusedError("private endpoint")
+        raise TimeoutError("possibly accepted")
+
+    rig.run(T0)
+    at = T0 + 120
+    rig.phone.send = fail
+    rig.run(at)
+    state = rig.saved()
+    assert state["delivery"]["odysseus"]["publish"] == {"at": at, "result": result}
+    assert state["last_ok"] == T0
+    item = delivery_item(rig)
+    assert item.get("first_sent_at") == (at if result == "ambiguous" else None)
+    retry = (ib.UNCONFIRMED_RESEND_SECONDS + 1) if result == "ambiguous" else ib.SEND_RETRY_SECONDS
+    rig.phone.send = send
+    rig.run(at + retry - 1)
+    assert rig.phone.sent == []
+    rig.run(at + retry)
+    assert len(rig.phone.sent) == 1
+    assert rig.saved()["delivery"]["odysseus"]["publish"]["result"] == "accepted"
+    assert delivery_item(rig)["first_sent_at"] == (at if result == "ambiguous" else at + retry)
+
+
+def test_package_reservation_survives_a_stop_after_the_broker_accepts(home):
+    rig = two_way_rig(home)
+    original = rig.phone.send
+
+    def send_and_stop(*args):
+        original(*args)
+        raise SystemExit
+
+    rig.run(T0)
+    rig.phone.send = send_and_stop
+    with pytest.raises(SystemExit):
+        rig.run(T0 + 120)
+    state = ib._read_state(rig.state)
+    assert state["delivery"]["odysseus"]["publish"] == {"at": T0 + 120, "result": "ambiguous"}
+    assert state["delivery"]["odysseus"]["poll"] == {"at": T0 + 120, "result": "ok"}
+    rig.phone.send = original
+    rig.run(T0 + 120 + ib.UNCONFIRMED_RESEND_SECONDS + 1)
+    assert len(rig.phone.sent) == 1
+    assert delivery_item(rig)["fmt"] == ib.PACKAGE_FORMAT
+
+
+def test_missed_card_keeps_its_label_and_revision_and_retires_old_copy_after_post(home):
+    rig = two_way_rig(home)
+    first = active_offer(rig)
+    sent_at = first["sent_at"]
+    rig.run(sent_at + ib.MISSED_RESEND_SECONDS - 1)
+    assert not rig.phone.sent and not rig.deleted
+    send = rig.phone.send
+    events = []
+
+    def post(channel, *args):
+        events.append("post")
+        return send(channel, *args)
+
+    def delete(channel, url, msg):
+        events.append("delete")
+        rig.deleted.append((url, msg))
+        return False
+
+    at = sent_at + ib.MISSED_RESEND_SECONDS
+    ib.cycle("operator", gather=lambda: rig.candidates, author=lambda c: fields(), parse=rig.parse, apply=rig.apply,
+             digest_facts=lambda: rig.facts, state_path=rig.state, channel_path=rig.channel, clock=lambda: at,
+             transport={"send": post, "fetch": rig.phone.fetch, "delete": delete})
+    second = delivery_item(rig)
+    assert second["sent_at"] == at and second["first_sent_at"] == sent_at
+    assert (second["label"], second["fp"]) == (first["label"], first["fp"])
+    assert events == ["post", "delete"] and rig.deleted == [(first["topic"], first["msg"])]
+    assert rig.saved()["retire"][0]["msg"] == first["msg"]
+    rig.run(at + 60)
+    assert len(rig.phone.sent) == 1
+    rig.run(at + ib.MISSED_RESEND_SECONDS)
+    assert len(rig.phone.sent) == 2
+
+
+@pytest.mark.parametrize("reply", ["no O1", "leave the glovebox shortlist alone"])
+def test_waiting_reply_is_processed_against_the_old_offer(home, reply):
+    rig = two_way_rig(home)
+    first = active_offer(rig)
+    at = first["sent_at"] + ib.MISSED_RESEND_SECONDS
+    rig.verdicts = [{"target": first["name"], "verdict": "no"}]
+    rig.phone.say(reply, at - 1, topic=first["topic"])
+    rig.run(at)
+    assert [action["op"] for action in rig.applied] == ["decline"]
+    assert delivery_item(rig)["state"] == "answered"
+    assert [post["body"] for post in rig.phone.sent] == ["Declined."]
+
+
+def test_a_labelled_decision_from_before_the_repeat_is_stale(home):
+    rig = two_way_rig(home)
+    first = active_offer(rig)
+    at = first["sent_at"] + ib.MISSED_RESEND_SECONDS
+    rig.run(at)
+    rig.phone.say("approve O1", at - 1, topic=first["topic"])
+    rig.run(at + 60)
+    assert not rig.applied
+    assert "was sent again after your message" in rig.phone.sent[-1]["body"]
+
+
+def test_a_recorded_question_stops_repeat_offers(home):
+    rig = two_way_rig(home)
+    first = active_offer(rig)
+    rig.phone.say("O1?", first["sent_at"] + 60, topic=first["topic"])
+    rig.run(first["sent_at"] + 120)
+    assert delivery_item(rig)["thread"]
+    rig.phone.sent.clear()
+    rig.run(first["sent_at"] + ib.MISSED_RESEND_SECONDS)
+    assert delivery_item(rig)["sent_at"] == first["sent_at"] and not rig.phone.sent and not rig.deleted
+
+
+def test_a_pending_confirmation_holds_repeat_offers_for_its_card_and_topic(home):
+    rig = two_way_rig(home)
+    rig.candidates = many(2)
+    rig.candidates.append(cand(task_ref="misumi:ready/another.md", task_id="other", scope="a" * 64))
+    rig.run(T0)
+    rig.run(T0 + 120)
+    at = T0 + 120 + ib.MISSED_RESEND_SECONDS
+    state = rig.saved()
+    old = {item["label"]: item for item in state["items"].values()}
+    item = old["O1"]
+    state["echo"] = {"item": item["id"], "op": "approve", "name": item["name"], "armed_at": at - 60, "expires": at + 60}
+    rig.state.write_text(json.dumps(state))
+    rig.phone.sent.clear()
+    rig.run(at)
+    assert [post["url"] for post in rig.phone.sent] == [old["M1"]["topic"]]
+    assert rig.deleted == [(old["M1"]["topic"], old["M1"]["msg"])]
+    assert rig.saved()["delivery"]["odysseus"]["suppressed"]["counts"] == {"confirmation_pending": 2}
+
+
+@pytest.mark.parametrize("reason", ["quiet_hours", "poll_failed", "unread_replies", "per_cycle_limit"])
+def test_repeat_offer_leaves_the_old_card_in_place_when_blocked(home, reason):
+    rig = two_way_rig(home)
+    first = active_offer(rig)
+    at = first["sent_at"] + ib.MISSED_RESEND_SECONDS
+    if reason == "quiet_hours":
+        at = NIGHT_TIME + ib.MISSED_RESEND_SECONDS
+    elif reason == "poll_failed":
+        def failed_poll(*args):
+            raise TimeoutError
+        rig.phone.fetch = failed_poll
+    elif reason == "unread_replies":
+        for i in range(ib.MAX_REPLIES_PER_CYCLE):
+            rig.phone.say("unrelated words", at - 60 + i, topic=f"{BASE}/misumi-approvals")
+        rig.phone.say("no O1", at - 1, topic=first["topic"])
+    else:
+        rig.candidates.extend(many(ib.MAX_PACKAGES_PER_CYCLE))
+        rig.run(at - 60)
+    rig.run(at)
+    assert rig.saved()["items"][first["id"]] == first
+    assert not rig.deleted and not rig.applied
+    assert rig.saved()["delivery"]["odysseus"]["suppressed"]["counts"] == {reason: 1}
+    if reason == "unread_replies":
+        rig.run(at + 60)
+        assert [action["op"] for action in rig.applied] == ["decline"]
+
+
+def test_a_failed_repeat_keeps_the_previous_offer_actionable(home):
+    rig = two_way_rig(home)
+    first = active_offer(rig)
+    at = first["sent_at"] + ib.MISSED_RESEND_SECONDS
+    send = rig.phone.send
+    rig.phone.send = lambda *args: False
+    rig.run(at)
+    assert delivery_item(rig) == {**first, "retry_at": at + ib.SEND_RETRY_SECONDS}
+    assert rig.deleted == []
+    rig.phone.send = send
+    rig.phone.say("approve O1", at - 1, topic=first["topic"])
+    rig.run(at + 60)
+    assert [action["op"] for action in rig.applied] == ["approve"]
+
+
+def test_new_packages_take_priority_over_repeats_when_only_one_slot_is_left(home):
+    rig = two_way_rig(home)
+    rig.candidates = many(2)
+    rig.run(T0)
+    rig.run(T0 + 120)
+    original = rig.saved()["items"]
+    at = T0 + 120 + ib.MISSED_RESEND_SECONDS
+    rig.phone.sent.clear()
+    rig.candidates = many(ib.MAX_PACKAGES_PER_CYCLE + 1)
+    rig.run(at - ib.BATCH_WAIT_SECONDS)
+    rig.run(at)
+    assert len(rig.phone.sent) == ib.MAX_PACKAGES_PER_CYCLE
+    assert len(rig.deleted) == 1
+    assert sum(rig.saved()["items"][key]["sent_at"] == at for key in original) == 1
+    assert rig.saved()["delivery"]["odysseus"]["suppressed"]["counts"] == {"per_cycle_limit": 1}
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_park_deadline_uses_the_first_send_and_restarts_on_revision_change(home, changed):
+    rig = two_way_rig(home)
+    first = active_offer(rig)
+    first_at = first["sent_at"]
+    rig.run(first_at + ib.MISSED_RESEND_SECONDS)
+    if changed:
+        revised_at = first_at + 3 * 86400 + 60
+        rig.candidates = [cand(fp="e" * 64)]
+        rig.run(revised_at - 60)
+        rig.run(revised_at)
+        item = delivery_item(rig)
+        assert item["first_sent_at"] == revised_at and item["fp"] != first["fp"]
+    rig.run(first_at + ib.PARK_AFTER_SECONDS)
+    assert delivery_item(rig)["state"] == ("open" if changed else "parked")
+    if changed:
+        rig.run(revised_at + ib.PARK_AFTER_SECONDS)
+        assert delivery_item(rig)["state"] == "parked"
+
+
+def test_legacy_open_item_migrates_and_delivery_state_is_validated(home):
+    rig = two_way_rig(home)
+    first = active_offer(rig)
+    state = rig.saved()
+    state["items"][first["id"]].pop("first_sent_at")
+    state["delivery"]["odysseus"].update(
+        diagnostic={"result": "raw message text", "at": T0},
+        poll={"result": "ok", "at": T0, "topic": "should be ignored"},
+        suppressed={"at": T0, "counts": {"deduplicated": 1, "quiet_hours": True, "unknown": 100}},
+    )
+    state["delivery"]["unexpected/url"] = {"publish": {"at": T0, "result": "failed"}}
+    rig.state.write_text(json.dumps(state))
+    delivery = ib._read_state(rig.state)["delivery"]
+    assert "diagnostic" not in delivery["odysseus"] and "unexpected/url" not in delivery
+    assert delivery["odysseus"]["poll"] == {"result": "ok", "at": T0}
+    assert delivery["odysseus"]["suppressed"]["counts"] == {"deduplicated": 1}
+    rig.run(first["sent_at"] + 60)
+    assert delivery_item(rig)["first_sent_at"] == first["sent_at"]
+    invalid = {**first, "first_sent_at": True}
+    assert not ib._valid_item(invalid["id"], invalid)
+
+
+@pytest.mark.parametrize("topic", ["odysseus-approvals", "unconfigured-approvals", "alerts-topic-1234", "reply-topic-1234"])
+def test_daily_delivery_check_never_posts_to_an_inbox_topic(home, topic):
+    rig = two_way_rig(home)
+    rig.candidates = []
+    private_line(home, ib.DELIVERY_CHECK_TOPIC_FILE, topic)
+    rig.run(T0)
+    assert rig.phone.sent == []
+
+
+def test_daily_delivery_check_is_private_opt_in_and_once_per_local_day(home):
+    rig = two_way_rig(home)
+    private_topic = "private-delivery-check"
+    rig.run(T0)
+    assert not rig.phone.sent
+    config = private_line(home, ib.DELIVERY_CHECK_TOPIC_FILE, private_topic)
+    config.chmod(0o644)
+    rig.run(T0)
+    assert not rig.phone.sent
+    config.chmod(0o600)
+    rig.run(T0)
+    assert len(rig.phone.sent) == 1
+    post = rig.phone.sent[0]
+    assert post["url"] == f"{BASE}/{private_topic}" and post["priority"] == 2
+    assert post["body"] == ("2026-11-26\nodysseus: 1 outstanding\nobsidian-phd: 0 outstanding\n"
+                            "misumi: 0 outstanding\nother: 0 outstanding\nDelivery check only. No reply needed.")
+    rig.candidates = []
+    rig.run(T0 + 120)
+    rig.run(NEXT_MORNING)
+    assert len(rig.phone.sent) == 1
+    rig.run(NEXT_MORNING + 15 * 60)
+    assert len(rig.phone.sent) == 2
+    assert private_topic not in json.dumps(rig.saved()["delivery"])
+
+
+def test_daily_delivery_check_reserves_the_day_before_network_io(home):
+    rig = two_way_rig(home)
+    rig.candidates = []
+    private_line(home, ib.DELIVERY_CHECK_TOPIC_FILE, "private-delivery-check")
+    send = rig.phone.send
+
+    def send_and_stop(*args):
+        send(*args)
+        raise SystemExit
+
+    rig.phone.send = send_and_stop
+    with pytest.raises(SystemExit):
+        rig.run(T0)
+    assert ib._read_state(rig.state)["delivery"]["_daily"]["publish"] == {"at": T0, "result": "ambiguous"}
+    rig.phone.send = send
+    rig.run(T0 + 60)
+    assert len(rig.phone.sent) == 1
+
+
+def test_diagnostic_records_each_broker_result_without_authority_or_health_changes(home):
+    rig = two_way_rig(home)
+    rig.candidates = []
+    rig.run(T0)
+    assert not rig.phone.sent
+    send = rig.phone.send
+    attempts = []
+
+    def diagnostic(channel, title, body, priority):
+        attempts.append((title, body, priority))
+        if channel["url"].endswith("/phd-approvals"):
+            channel["_refused"].append(403)
+            return False
+        if channel["url"].endswith("/misumi-approvals"):
+            raise TimeoutError
+        return send(channel, title, body, priority)
+
+    rig.phone.send = diagnostic
+    at = T0 + 60
+    private_line(home, ib.DIAGNOSTIC_REQUEST_FILE, int(at))
+    assert rig.run(at) == "idle"
+    state = rig.saved()
+    assert state["last_ok"] == at and state["items"] == {} and state["labels"] == {} and state["echo"] is None
+    assert state["interrupts"] == [] and state["acks"] == []
+    assert {repo: state["delivery"][repo]["diagnostic"]["result"] for repo in ("odysseus", "obsidian-phd", "misumi")} == {
+        "odysseus": "accepted", "obsidian-phd": "refused", "misumi": "ambiguous",
+    }
+    assert attempts == [("Inbox delivery test", "Delivery check only. No reply needed.", 3)] * 3
+    # The tag and published-ID checks independently exclude the worker's own diagnostic.
+    post = rig.phone.sent[0]
+    rig.phone.say(post["body"], at + 1, mid="pub0", topic=post["url"])
+    rig.phone.say(post["body"], at + 2, mid="unknown", topic=post["url"], tags=[ib.AGENT_TAG])
+    rig.run(at + 60)
+    assert len(attempts) == 3 and rig.parsed == [] and rig.applied == []
+    assert rig.saved()["processed"] == []
+
+
+@pytest.mark.parametrize("reason", ["confirmation_pending", "quiet_hours", "poll_failed", "unread_replies"])
+def test_diagnostic_is_consumed_without_posting_if_unsafe(home, reason):
+    rig = two_way_rig(home)
+    first = active_offer(rig)
+    at = first["sent_at"] + 120
+    if reason == "confirmation_pending":
+        state = rig.saved()
+        state["echo"] = {"item": first["id"], "op": "approve", "name": first["name"], "armed_at": at - 30, "expires": at + 30}
+        rig.state.write_text(json.dumps(state))
+    elif reason == "quiet_hours":
+        at = NIGHT_TIME
+    elif reason == "poll_failed":
+        def failed_poll(*args):
+            raise TimeoutError
+        rig.phone.fetch = failed_poll
+    else:
+        for i in range(ib.MAX_REPLIES_PER_CYCLE + 1):
+            rig.phone.say("unrelated words", at - 30 + i, topic=f"{BASE}/misumi-approvals")
+    private_line(home, ib.DIAGNOSTIC_REQUEST_FILE, int(at))
+    rig.run(at)
+    for repo in ("odysseus", "obsidian-phd", "misumi"):
+        assert rig.saved()["delivery"][repo]["diagnostic"] == {"result": reason, "at": at}
+    assert all(post["title"] != "Inbox delivery test" for post in rig.phone.sent)
+    rig.phone.fetch = Phone().fetch
+    rig.run(at + 60)
+    assert all(post["title"] != "Inbox delivery test" for post in rig.phone.sent)
+
+
+def test_diagnostic_restart_preserves_attempt_and_does_not_retry(home):
+    rig = two_way_rig(home)
+    rig.candidates = []
+    rig.run(T0)
+    send = rig.phone.send
+
+    def send_and_stop(*args):
+        send(*args)
+        raise SystemExit
+
+    at = T0 + 60
+    private_line(home, ib.DIAGNOSTIC_REQUEST_FILE, int(at))
+    rig.phone.send = send_and_stop
+    with pytest.raises(SystemExit):
+        rig.run(at)
+    rig.phone.send = send
+    rig.run(at + 60)
+    assert len(rig.phone.sent) == 1
+    assert rig.saved()["delivery"]["odysseus"]["diagnostic"] == {"at": at, "result": "ambiguous"}
+    assert rig.saved()["delivery"]["misumi"]["diagnostic"] == {"at": at, "result": "not_attempted"}
+
+
 def test_failed_format_acks_stop_at_the_retry_limit_and_leave_room_for_other_review(home):
     from src import owner_topic_review as review
 

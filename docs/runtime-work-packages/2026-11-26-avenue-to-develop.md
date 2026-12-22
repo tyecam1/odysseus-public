@@ -20,7 +20,7 @@ The same admission check holds proposals and promoted self-generated cards when 
 
 ## Read-only frontier replay
 
-On 2026-11-29, copies of the three registered lab queues contained 158 parsed frontier records and 85 inbox files. The replay used the static gate rules and wrote triage reports only inside the temporary copy. All canonical Markdown hashes matched before and after. It observed 3 explicit protected gates, 15 protected handoffs and 9 Zotero capability skips among the copied active and blocked cards. The sandbox could not retrieve live PR evidence, so the planner held all 20 derived suggestions. The replay demonstrates fail-closed behaviour with real queue inputs. It gives no live dispatch or PR-count evidence.
+The 2026-11-29 writer reported 158 parsed frontier records and 85 inbox files in copies of the three registered lab queues. The writer reported that the replay used the static gate rules, wrote triage reports only inside the temporary copy, and preserved all canonical Markdown hashes. Their counts included 3 explicit protected gates, 15 protected handoffs and 9 Zotero capability skips among the copied active and blocked cards. The writer reported that the sandbox could not retrieve live PR evidence and that the planner held all 20 derived suggestions.
 
 | Queue | Local revision | Inbox files | Ready as is | Needs scope | Owner class |
 |---|---|---:|---:|---:|---:|
@@ -28,14 +28,48 @@ On 2026-11-29, copies of the three registered lab queues contained 158 parsed fr
 | Misumi | `4e259185` | 44 | 0 | 35 | 9 |
 | Obsidian-PhD | `e5f3c282` | 4 | 0 | 2 | 2 |
 
-One Misumi file had unreadable frontmatter and is included in needs scope. Duplicate and superseded cases are exercised in the disposable fixture. Counts reflect repository-local queue state and the deterministic triage rules.
+The writer included one Misumi file with unreadable frontmatter in needs scope. The disposable fixture covers the duplicate and superseded cases.
 
 ## Verification and remaining acceptance
 
 Lab execution `65be7f9b-22ae-4aeb-8078-fa39b09b4aac` was admitted as `codex-write` and bound to active lease `127af434-2739-4dd9-affe-0ed58de1f729` for this worktree. The authenticated resolver reported `gpt-6.2-sol` at high effort. The controller's durable per-launch model receipt follows worker completion. Deterministic verification runs Python and pytest without model inference. The existing preflight recommended the lab deterministic lane and refused an additional Codex dispatch while the original launch was in flight. Claude, Codex and GLM remaining quota were unknown. [Routing contract](../aoteru-model-host-routing-contract.md) · [Model currency policy](../subscription-model-currency-policy.md)
 
-The fixture suite exercises all five inbox classes, proposal order, exact merged-revision checks, the PR cap, uncited and duplicate work, an external repository refusal, the state of suggestions at the advisor and in-flight boundaries, and the existing digest renderer. The ambient group-writable umask caused 26 owner-inbox test failures that reproduced on unmodified HEAD. The reruns use `umask 022` and the existing test-only selector workaround with disposable data for sandboxed asyncio wakeups. The final focused run on the new feature, both concurrent owner-pause cases and owner-ledger tests passed 45 tests. AST, changed-path scope and whitespace checks passed. [Development tests](../../tests/test_lazy_usage_development.py) · [Test-runner workaround](2026-11-09-lazyusage-lab-persistence-acceptance.md)
+The fixture suite exercises all five inbox classes, proposal order, exact merged-revision checks, the PR cap, uncited and duplicate work, an external repository refusal, the state of suggestions at the advisor and in-flight boundaries, and the existing digest renderer. The writer reported that 26 owner-inbox test failures under the ambient group-writable umask reproduced on unmodified HEAD. With `umask 022`, the test-only selector workaround and disposable data, the writer reported 45 passing focused tests and passing AST, changed-path scope and whitespace checks. [Development tests](../../tests/test_lazy_usage_development.py) · [Test-runner workaround](2026-11-09-lazyusage-lab-persistence-acceptance.md)
 
-The broader deterministic run reported 788 passed and two failures. Both failure cases reproduced on unmodified admission HEAD. They cover a budget-stop cancellation and a provider failure coinciding with an operator stop. The full-suite invocation and parallel replay of its collected files encountered failures before the worker handoff. Baseline checks reproduced local TCP and Unix socket denials and a DNS failure on unmodified admission HEAD. Full pytest did not reach a final summary in the worker window, and full-suite acceptance remains open.
+The writer reported 788 passes and two failures in the broader deterministic run, with both failures reproducing on unmodified admission HEAD. The cases cover a budget-stop cancellation and a provider failure coinciding with an operator stop. The writer reported local TCP and Unix socket denials and a DNS failure on unmodified admission HEAD. The full-suite invocation and parallel replay encountered failures, and the worker window ended before the full invocation produced a summary. Full-suite acceptance remains open.
 
 Independent cross-family V3 review remains owed. Preflight denied an additional Codex session while the write was in flight. A reviewer from the implementing family cannot satisfy V3 by itself. GLM-Flash failed the lab qualification check. Standard GLM passed read-only advisory preflight. Its review invocation and effective model still require the controller's qualified route. The estate CLI has no configured backend in the worker sandbox, and HTTP/SSH to the registered service are unavailable from it. Recheck after the worker result is recorded. Merge authority remains with the owner. Shipment requires the normal PR, review, merge and applicable lab deployment evidence. [Routing contract](../aoteru-model-host-routing-contract.md) · [Owning card](../../automation/review/agent-tasks/ready/2026-11-26-avenue-to-develop-reservoir.agent-task.md)
+
+## 2026-12-21 fix round
+
+Admission HEAD `625f954f6a9cabf93b22b94044e3229b90cb6b8d` contains the original planner and triage delivery. Failing-first tests reproduced the three open findings. An unreadable child hid a third open PR, an idle activation parked without reaching the advisor, and the second blocker on a parent collided with the first proposal ID. [Owning acceptance decision](../../automation/review/agent-tasks/ready/2026-11-26-avenue-to-develop-reservoir.agent-task.md)
+
+- Incomplete card inventory holds development admission for the affected repository before PR attribution. An unreadable card can conceal either its linked PR or its generated origin. [Admission](../../src/lazy_usage_development.py)
+- The delivery routed idle proposals into the existing opted-in advisor checkpoint with disposition `proposed`. The owner repository's propose, review and ratify path controls canonical promotion. [Advisor](../../src/lazy_usage_advisor.py) · [Runtime](../../src/lazy_usage_runtime.py)
+- The delivery added blocker citations to proposal IDs while preserving IDs for proposals without blockers and parents that move buckets. [Planner](../../src/lazy_usage_development.py)
+
+The delivery writer reported that the dry run copied the Odysseus queue at admission HEAD and preserved all 136 canonical Markdown hashes. The writer classified four of 39 inbox cards as ready as is and 35 as needing scope, and reported seven held development proposals and one triage report in the disposable copy. [Development tests](../../tests/test_lazy_usage_development.py)
+
+The terminal worker result for lab execution `88d4d3b2-252f-4962-a3a1-267fb9f21f33` attests `gpt-6.2-sol` on Codex at high reasoning effort. The deterministic checks use Python and pytest without model inference. Remaining Claude, Codex and GLM quota was unknown.
+
+The delivery writer reported 267 passing focused development, advisor and runtime tests using the documented selector workaround. The writer recorded code and test patch SHA-256 `210e3d2d9e19938282ec3bac7e36fdc5677756e03b5be584c1852b1c476e7c7a`. [Test runner evidence](2026-11-09-lazyusage-lab-persistence-acceptance.md)
+
+The delivery writer reported that the single-process full-suite run stalled in a Misumi test and later advanced. The writer combined its first 5,331 cases with three batches for the remaining files and reported 11,410 collected cases, with 11,302 passed, 34 failed, 3 errors, 66 skipped and 5 expected failures. The writer reported reproducing all 37 failures and errors on an unmodified copy of admission HEAD in the sandbox. The full-suite gate remained open.
+
+Sol preflight was refused while the Codex writer was in flight. Standard GLM passed read-only preflight, then the routed review failed before launch because the sandbox's authoritative database was read-only. Independent exact-head verification and Opus acceptance remain due after finalization. [Routing contract](../aoteru-model-host-routing-contract.md)
+
+## Follow-up to PR #437
+
+The follow-up started at the unmerged delivery commit `77e1bda6bc31f0b72fb1a277ea04aba295211fc5`. Lab execution `e5af6d44-addb-4452-b783-ec918a700eb7` model is not attested in the sandbox; controller to record.
+
+- Intake ends the activation at the existing paid-call boundary. Successful intake records the proposal IDs with the disposition in one transaction. A failed send, invalid answer, interrupted claim or failed save leaves proposals eligible for another attempt under the existing budgets.
+- Checkpoint pre-emption passes over owner refs recorded in `wip_denials`. After intake an exhausted frontier completes with `authorised_work_exhausted`, and a provider usage window keeps its 900-second recheck.
+- The planner preserves the ID of proposals without blockers. An exact citation-specific ID covers its own blocker. Migration associates a bare legacy ID with the first proposal in its parent and kind, matching the old proposal order, and uses the current parent link for a handled child that retains its original ID.
+
+`done/2026-10-02-ci-gate-hygiene.agent-task.md` has no YAML frontmatter. The inventory reports `unreadable_card` with no queue or bucket warning and holds every development proposal and self-generated card in Odysseus before PR lookup until the archived card is repaired in a separate change. Owner cards are unaffected. [Archived card](../../automation/review/agent-tasks/done/2026-10-02-ci-gate-hygiene.agent-task.md)
+
+The follow-up writer recorded 11 regression cases failing against the unmodified delivery commit, followed by 278 passing focused development, advisor and runtime tests and four passing disposable activation acceptance tests. The malformed-card test's fixture assertions also passed on the parent of the delivery, where the test failed because admission let the proposals through. The code and test patch SHA-256 was `02e33d2c61767468b1c30d1f73e14457dfe98c8ce2f3b7743aaf290ad793bb50`.
+
+The follow-up writer ran all 11,421 collected cases in six disposable batches and reported 11,309 passed, 37 failed, 3 errors, 67 skipped and 5 expected failures. All 40 failures and errors reproduced with the same statuses on the unmodified delivery commit in the sandbox. The overlapping single-process run was stopped after the batches covered the suite. The full-suite gate remains open.
+
+The authoritative preflight withheld the Sol route while the writer's launch outcome was pending. Standard GLM passed read-only preflight, then the routed call timed out without a verdict. The routing-decision write also failed against the sandbox's read-only authority database. Sol verification and Opus acceptance remain due after worker finalization. The owning task remains ready pending its full-suite, review, merge and applicable deployment evidence.

@@ -336,8 +336,7 @@ def pr_inventory(registry, repo):
 def admission(repo, inventory, warnings, pull_requests):
     if repo not in portfolio.LAYOUT:
         return "development_repo_not_internal"
-    if any(warning == "queue_unreadable" or warning.endswith(":bucket_unreadable")
-           for warning in warnings.get(repo, ())):
+    if warnings.get(repo) or any(card.repo == repo and card.error for card in inventory):
         return "development_card_inventory_incomplete"
     record = pull_requests(repo)
     if record is None:
@@ -348,10 +347,17 @@ def admission(repo, inventory, warnings, pull_requests):
     return None
 
 
+def _proposal_id(repo, parent, kind, blocker=None):
+    identity = f"{repo}/{parent}/{kind}"
+    if blocker:
+        identity += f"/{blocker}"
+    return f"dev-{sha256(identity.encode()).hexdigest()[:16]}"
+
+
 def _proposal(card, kind, **citation):
     # Identity stays stable when the same parent moves to another bucket.
-    identity = sha256(f"{card.repo}/{card.key}/{kind}".encode()).hexdigest()[:16]
-    proposal = {"id": f"dev-{identity}", "repo": card.repo, "parent": card.ref,
+    identity = _proposal_id(card.repo, card.key, kind, citation.get("blocker"))
+    proposal = {"id": identity, "repo": card.repo, "parent": card.ref,
                 "kind": kind, "priority": card.priority, "citation": citation}
     if kind in {"failure_diagnosis", "retrospective", "owner_preparation"}:
         proposal["execution_mode"] = "read-only"
@@ -446,25 +452,49 @@ def _reservoir(card, debts, pull_requests, ledger):
 
 def admit_candidates(candidates, inventory, warnings, pull_requests):
     """Apply citation, existing-card de-duplication and per-repository WIP gates."""
-    existing_ids = {c.meta.get("development_proposal_id") for c in inventory
-                    if _matches(PROPOSAL_ID, c.meta.get("development_proposal_id"))}
-    existing_ids.update(c.key for c in inventory if _matches(PROPOSAL_ID, c.key))
-    existing_children = {(c.repo, _task_key(c.meta.get("parent_task")), c.meta.get("development_kind"))
-                         for c in inventory if _matches(CODE, c.meta.get("development_kind"))}
+    parent_keys = {c.ref: c.key for c in inventory if not c.error}
+
+    def subject(candidate):
+        ref = candidate["parent"]
+        return candidate["repo"], parent_keys.get(ref) or _task_key(ref), candidate["kind"]
+
+    candidate_ids = defaultdict(set)
+    for candidate in candidates:
+        candidate_ids[subject(candidate)].add(candidate["id"])
+    existing_ids, existing_children, unresolved_children = set(), set(), set()
+    for card in inventory:
+        ids = {value for value in (card.meta.get("development_proposal_id"), card.key)
+               if _matches(PROPOSAL_ID, value)}
+        existing_ids.update(ids)
+        kind = card.meta.get("development_kind")
+        if _matches(CODE, kind):
+            key = (card.repo, _local_key(card.meta.get("parent_task"), card.repo), kind)
+            if not ids:
+                existing_children.add(key)
+            elif ids.isdisjoint(candidate_ids.get(key, ())):
+                # A handled child can keep its ID when its parent link changes.
+                unresolved_children.add(key)
+
     eligible, refused = [], {}
     seen = set()
+    legacy_matched = {}
     holds = {repo: admission(repo, inventory, warnings, pull_requests) for repo in {c["repo"] for c in candidates}}
     for candidate in sorted(candidates, key=lambda c: (TIERS[c["kind"]], _priority(c["priority"]))):
         identity, repo = candidate["id"], candidate["repo"]
         if identity in seen:
             continue
         citation = candidate.get("citation") or {}
-        parent = _task_key(candidate["parent"])
+        key = subject(candidate)
         reason = holds[repo]
         if not (_matches(CODE, citation.get("blocker")) or _matches(CODE, citation.get("metric"))):
             reason = "development_citation_missing"
-        elif identity in existing_ids or (repo, parent, candidate["kind"]) in existing_children:
-            reason = "development_duplicate"
+        else:
+            # The old ID named the first proposal for a parent and kind. Match it once,
+            # even when that proposal also has an exact current ID in the queue.
+            if _proposal_id(*key) in existing_ids or key in unresolved_children:
+                legacy_matched.setdefault(key, identity)
+            if identity in existing_ids or key in existing_children or identity == legacy_matched.get(key):
+                reason = "development_duplicate"
         if reason:
             refused[identity] = reason
         else:

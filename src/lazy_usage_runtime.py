@@ -29,6 +29,7 @@ from scripts import agentic_portfolio as portfolio
 from src import estate_router, estate_write_lane, lazy_usage_development as development, park_lease_ops, zotero_snapshot
 from src import fix_rounds, merge_audit, merge_control, merge_evaluation_stage, merge_evaluator, pr_visibility
 from src.delegation_preflight import delegation_preflight
+from src import lazy_usage_advisor as advisor
 from src import lazy_usage_coordinator as coordinator
 from src.estate_worker_client import WorkerTransportError, call_worker
 from src.runtime_paths import get_app_root
@@ -58,6 +59,9 @@ TASK_TERMINAL = frozenset({"done", "completed", "rejected", "superseded", "close
 RECHECK_SECONDS = 300
 USAGE_RECHECK_SECONDS = 900
 LOOP_SECONDS = 25
+NO_ELIGIBLE_FRONTIER = "no eligible frontier; recheck on frontier, authority or provider change"
+USAGE_WINDOW_WAIT = "provider usage window: provider-stated reset pending"
+WORK_EXHAUSTED = "authorised_work_exhausted"
 # Execution classes. Only an implementation can deliver; every other class
 # produces advisory evidence or a human handoff that never counts as delivery.
 KINDS = ("implementation", "reconnaissance", "evidence", "review", "protected_handoff")
@@ -110,12 +114,11 @@ def _budget_end(db, run, reason):
     activation asked for one and every deterministic rule allows it; everything else ends exactly as before."""
     if reason == "max_paid_calls" and not _pending(run) and not run.checkpoint.get("usage_accounting_pending_ids"):
         try:
-            from src import lazy_usage_advisor as advisor
             review = advisor.can_review(run)
         except Exception:
             review = False
         if review:
-            return _park(db, run, "advisor checkpoint", automatic=False, next_action="advisor_review")
+            return _park(db, run, advisor.CHECKPOINT_REASON, automatic=False, next_action="advisor_review")
     return _finish(db, run, "budget_exhausted", reason)
 
 
@@ -418,11 +421,19 @@ def _park(db, run, reason, *, automatic=True, recheck_seconds=None, next_action=
     db.refresh(run, attribute_names=["state"])
     if run.state not in {"stop_requested", "stopping"}:
         run.state = "paused"
-        if next_action == "advisor_review":
+        if next_action == "advisor_review" and reason == advisor.CHECKPOINT_REASON:
             _request_merge_evaluation(run, "tranche:" + str(run.counters.get("paid_calls", 0)))
     wait = recheck_seconds or RECHECK_SECONDS
     return _save(db, run, pause_reason=reason, next_action=next_action or ("event_recheck" if automatic else "operator_resume"),
                  recheck_at=(utcnow_naive() + timedelta(seconds=wait)).isoformat() if automatic else None)
+
+
+def _settle_idle_frontier(db, run, outcome):
+    if outcome == WORK_EXHAUSTED:
+        return _finish(db, run, "completed", WORK_EXHAUSTED)
+    if outcome == USAGE_WINDOW_WAIT:
+        return _park(db, run, USAGE_WINDOW_WAIT, recheck_seconds=USAGE_RECHECK_SECONDS)
+    return _park(db, run, NO_ELIGIBLE_FRONTIER)
 
 
 def refresh_frontier(repo_scope):
@@ -1781,7 +1792,10 @@ def preempt_development_at_checkpoint(run):
         frontier = refresh_frontier(run.repo_scope)
     except (OSError, ValueError):
         return
+    denials = run.checkpoint.get("wip_denials") or {}
     for record in _ordered(frontier):
+        if record["ref"] in denials:
+            continue
         try:
             verdict = _assess(frontier, run, record)
         except Exception:
@@ -3235,9 +3249,8 @@ def advance(db, run_id):
             return _stop(db, run)
         db.commit()
         return _observe(db, run)
-    if (run.state == "paused" and (run.checkpoint or {}).get("next_action") == "advisor_review"
-            and (run.checkpoint or {}).get("pause_reason") == "advisor checkpoint"):
-        from src import lazy_usage_advisor as advisor          # the owner's own pause carries another reason: it wins
+    if (run.state == "paused" and cp.get("next_action") == "advisor_review"
+            and cp.get("pause_reason") in {advisor.CHECKPOINT_REASON, advisor.INTAKE_REASON}):
         return advisor.run_checkpoint(db, run)
     reason = _budget_reason(run)
     if reason:
@@ -3330,18 +3343,20 @@ def advance(db, run_id):
                                     "path": (development.OUTPUT / repo / "inbox.json").as_posix()}
             if triage:
                 _checkpoint(run, inbox_triage=triage)
-            if not frontier["records"] and not frontier["unavailable"] and not frontier["warnings"] and not run.checkpoint.get("owed_reviews"):
-                return _finish(db, run, "completed", "authorised_work_exhausted")
-            if "provider_usage_window" in skips.values():
-                # Every admissible card waits on a provider-stated reset: that is a wait, not an empty turn.
-                _checkpoint(run, phase="idle")
-                return _park(db, run, "provider usage window: provider-stated reset pending",
-                             recheck_seconds=USAGE_RECHECK_SECONDS)
-            _charge(run, no_delivery_turns=1)
             _checkpoint(run, phase="idle")
-            reason = _budget_reason(run)
-            return _finish(db, run, "budget_exhausted", reason) if reason else _park(
-                db, run, "no eligible frontier; recheck on frontier, authority or provider change")
+            exhausted = not (frontier["records"] or frontier["unavailable"] or frontier["warnings"]
+                             or run.checkpoint.get("owed_reviews"))
+            waiting_for_usage = "provider_usage_window" in skips.values()
+            if not exhausted and not waiting_for_usage:
+                _charge(run, no_delivery_turns=1)
+                reason = _budget_reason(run)
+                if reason:
+                    return _finish(db, run, "budget_exhausted", reason)
+            outcome = WORK_EXHAUSTED if exhausted else USAGE_WINDOW_WAIT if waiting_for_usage else NO_ELIGIBLE_FRONTIER
+            if candidates and advisor.can_review(run, intake=True):
+                _checkpoint(run, development_intake_outcome=outcome)
+                return _park(db, run, advisor.INTAKE_REASON, automatic=False, next_action="advisor_review")
+            return _settle_idle_frontier(db, run, outcome)
         record, meta, task, write, host, provider, revision, kind, scope = chosen
         if parallel:
             reason = _parallel_blocker(run, _children(db, run), record, meta, write, host, provider)

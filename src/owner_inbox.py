@@ -14,8 +14,8 @@ into a verdict; CODE decides what the verdict may do:
   * what the owner is shown as the decision's identity (its name, the card line, the echo) is built by code from verified
     card facts; the model only words the surrounding explanation, and a card that changed since it was sent is "stale".
 
-Interrupts are rationed: at most two a day, one open at a time, three hours apart, none between 21:00 and 08:30 UK time,
-reserved durably BEFORE they are posted, and one silent digest a day. Silence is never consent. Approvals are written to
+Packages are bounded per cycle, held between 21:00 and 08:30 UK time, and reserved durably before posting.
+Silence is never consent. Approvals are written to
 the owner decision ledger (src/owner_ledger.py) only from a confirmed reply.
 """
 from __future__ import annotations
@@ -51,6 +51,7 @@ LOCAL_TZ = "Europe/London"
 MAX_PACKAGES_PER_CYCLE = 5               # authoring is bounded per cycle, so a long queue goes out over a few cycles
 BATCH_WAIT_SECONDS = 60                  # an item settles for a minute, then every waiting approval is shown at once
 UNCONFIRMED_RESEND_SECONDS = 15 * 60     # a package whose delivery is unknown is offered once more if nothing came of it
+MISSED_RESEND_SECONDS = 48 * 3600
 SEND_RETRY_SECONDS = 30 * 60            # after a failed send the item waits this long before it is tried again
 QUIET_START, QUIET_END = 21 * 60, 8 * 60 + 30        # minutes after local midnight
 DIGEST_AT = 8 * 60 + 45
@@ -78,6 +79,12 @@ AGENT_TAG = "robot"            # every backend post carries this ntfy tag (it re
 SEND_TIMEOUT_SECONDS = 5
 FETCH_TIMEOUT_SECONDS = 5
 FETCH_MAX_BYTES = 256 * 1024
+DELIVERY_CHECK_TOPIC_FILE = "ntfy_inbox_delivery_check_topic"
+DIAGNOSTIC_REQUEST_FILE = "ntfy_inbox_diagnostic_request"
+DIAGNOSTIC_WINDOW_SECONDS = 600
+_PUBLISH_RESULTS = ("accepted", "refused", "failed", "ambiguous")
+_SUPPRESSION_REASONS = ("already_decided", "deduplicated", "quiet_hours", "per_cycle_limit", "confirmation_pending",
+                        "poll_failed", "unread_replies", "batch_wait", "retry_wait", "state_limit", "no_package")
 
 DELEGATION_TASK_ID = "delegation-advisor-approval"
 DELEGATION_POLICY = ("An Opus advisor may approve low- or medium-risk agent cards inside the owner's internal repositories, "
@@ -393,6 +400,7 @@ def parse_author(text) -> Optional[dict]:
 
 def _empty_state() -> dict:
     return {"owner": None, "channel": None, "items": {}, "processed": [], "echo": None, "interrupts": [], "acks": [],
+            "delivery": {}, "delivery_check_day": None, "diagnostic_request_at": None,
             "last_digest_day": None, "started": None, "cursor": None, "last_ok": None, "published": [], "mode": None, "retire": [], "labels": {}, "loose": [], "log": [], "review_at": 0.0}
 
 
@@ -412,7 +420,31 @@ def _valid_item(key, item) -> bool:
             and (item.get("fp") is None or (isinstance(item["fp"], str) and _HEX64.match(item["fp"])))
             and all(item.get(k) is None or _text(item.get(k), 400) for k in ("name", "ask", "detail", "card_line", "priority", "opened_at"))
             and all(item.get(k) is None or _num(item.get(k)) for k in ("sent_at", "done_at", "retry_at"))
+            and (item.get("first_sent_at") is None or (_num(item["first_sent_at"]) and item["first_sent_at"] >= 0))
             and (item["state"] != "open" or _num(item.get("sent_at"))))      # an open item has been sent, so it has a send time
+
+
+def _read_delivery(data) -> dict:
+    if not isinstance(data, dict):
+        return {}
+    fields = {"poll": ("ok", "failed", "not_polled"), "publish": _PUBLISH_RESULTS,
+              "diagnostic": (*_PUBLISH_RESULTS, "not_attempted", "quiet_hours", "confirmation_pending", "poll_failed", "unread_replies")}
+    delivery = {}
+    for route, record in list(data.items())[:10]:       # at most eight configured repositories, shared and daily
+        if not isinstance(record, dict) or (route not in ("_shared", "_daily") and not _ROUTE_REPO.fullmatch(route)):
+            continue
+        validated = {}
+        for field, results in fields.items():
+            event = record.get(field)
+            if isinstance(event, dict) and _num(event.get("at")) and event.get("result") in results:
+                validated[field] = {"at": event["at"], "result": event["result"]}
+        suppressed = record.get("suppressed")
+        if isinstance(suppressed, dict) and _num(suppressed.get("at")) and isinstance(suppressed.get("counts"), dict):
+            counts = {k: v for k, v in suppressed["counts"].items()
+                      if k in _SUPPRESSION_REASONS and type(v) is int and 0 < v < 1e9}
+            validated["suppressed"] = {"at": suppressed["at"], "counts": counts}
+        delivery[route] = validated
+    return delivery
 
 
 def _read_state(path: Path) -> dict:
@@ -434,6 +466,12 @@ def _read_state(path: Path) -> dict:
     state = _empty_state()
     if not isinstance(data, dict):
         return state
+    state["delivery"] = _read_delivery(data.get("delivery"))
+    day = data.get("delivery_check_day")
+    if isinstance(day, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day):
+        state["delivery_check_day"] = day
+    if _num(data.get("diagnostic_request_at")) and data["diagnostic_request_at"] >= 0:
+        state["diagnostic_request_at"] = data["diagnostic_request_at"]
     for key in ("owner", "channel", "last_digest_day"):
         if _text(data.get(key), 80):
             state[key] = data[key]
@@ -521,6 +559,7 @@ def healthy(now_ts: Optional[float] = None, state_path: Optional[Path] = None, f
 APPROVAL_ROUTES_FILE = "ntfy_approval_topics.json"
 _ROUTE_REPO = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")                 # fullmatch: `$` would accept a trailing newline
 _ROUTE_TOPIC = re.compile(r"[a-z0-9][a-z0-9-]{1,53}-approvals")      # an allowlist (ntfy topics are at most 64 characters).
+_CHECK_TOPIC = re.compile(r"[a-z0-9][a-z0-9-]{2,60}")
 # RULE: no reply or command topic anywhere in the estate may be named `*-approvals`; load_channel disables routing if the reply
 # topic itself looks like one.
 
@@ -564,6 +603,27 @@ def _approval_routes(directory: Path, base: str, reply_topic: str) -> dict:
     if len(data) > 8:
         log.warning("owner inbox: only the first 8 approval routes are used")
     return out
+
+
+def _private_line(directory: Path, name: str) -> str:
+    """Read a small, owner-only control file next to the channel file."""
+    try:
+        parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if not oa._owned_private(os.fstat(parent)):
+                return ""
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            try:
+                info = os.fstat(fd)
+                if stat.S_ISREG(info.st_mode) and oa._owned_private(info) and info.st_size <= 128:
+                    return os.read(fd, 129).decode("ascii").strip()
+            finally:
+                os.close(fd)
+        finally:
+            os.close(parent)
+    except (OSError, UnicodeError):
+        pass
+    return ""
 
 
 def load_channel(path: Optional[Path] = None) -> tuple:
@@ -678,8 +738,11 @@ def fetch_two_way(channel: dict, since: str, timeout: float = FETCH_TIMEOUT_SECO
     backend's tag, oldest first, each marked with its topic. `since` is ignored: the broker's cache is short, and the caller
     deduplicates by message id and never acts on a message older than the inbox's own start."""
     out = []
+    polls = channel.get("_polls", {})
     for url in dict.fromkeys([*(channel.get("routes") or {}).values(), channel["url"]]):     # the home topic too
+        polls[url] = "failed"                              # an exception still ends the aggregate read as before
         out += [m for m in _fetch_topic(channel, url, since, timeout, mark_topic=True) if AGENT_TAG not in m["tags"]]
+        polls[url] = "ok"
     return sorted(out, key=lambda m: m["time"])
 
 
@@ -1048,7 +1111,7 @@ def cycle(owner: str, *, gather: Callable, author: Callable, parse: Callable, ap
           digest_facts: Callable, state_path: Optional[Path] = None, channel_path: Optional[Path] = None,
           clock: Optional[Callable] = None, transport: Optional[dict] = None,
           review: Optional[Callable] = None, bind_reply_id: bool = False) -> str:
-    """One pass: read replies, act on them, refresh the waiting items, send at most one interrupt and the digest.
+    """One pass: read replies, act on them, refresh the waiting items and send waiting packages.
     When `bind_reply_id` is set, `apply` receives the broker confirmation identity as `message_id`.
     Never raises. `transport` may replace {"send", "fetch"} (tests)."""
     clock = clock or time.time
@@ -1074,7 +1137,8 @@ def cycle(owner: str, *, gather: Callable, author: Callable, parse: Callable, ap
         if channel["owner"] != owner:
             return "owner_changed"
         return _cycle_locked(owner, channel, state_path, clock, gather, author, parse, apply, digest_facts,
-                             send_fn, fetch_fn, delete_fn, review, bind_reply_id=bind_reply_id)
+                             send_fn, fetch_fn, delete_fn, review, bind_reply_id=bind_reply_id,
+                             config_dir=(channel_path or oa.CHANNEL_PATH).parent)
     except Exception as exc:
         log.warning("owner inbox failed: %s", type(exc).__name__)
         return "error"
@@ -1108,8 +1172,61 @@ def _say(channel, send_fn, state: dict, now_ts: float, text, health: Optional[di
     return delivered and clean
 
 
+def _post_result(send_fn, target, title, body, priority) -> tuple:
+    refused = []
+    try:
+        sent = send_fn({**target, "_refused": refused}, title, body, priority)
+    except urllib.error.HTTPError as exc:
+        refused.append(exc.code)
+    except Exception as exc:
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        # Unknown transport failures may occur after the broker has accepted the POST.
+        return ("failed" if isinstance(reason, ConnectionRefusedError) else "ambiguous"), refused
+    else:
+        if sent:
+            return "accepted", refused
+    return ("refused" if refused else "failed"), refused
+
+
+def _run_delivery_checks(directory, channel, state, candidates, clock, feed_block, echo_pending, post, save):
+    now_ts = clock()
+    routes = channel["routes"]
+    raw = _private_line(directory, DIAGNOSTIC_REQUEST_FILE)
+    request_at = int(raw) if re.fullmatch(r"[0-9]{1,12}", raw) else 0
+    if routes and request_at > (state["diagnostic_request_at"] or 0) and 0 <= now_ts - request_at < DIAGNOSTIC_WINDOW_SECONDS:
+        reason = ("confirmation_pending" if echo_pending else "quiet_hours" if quiet(now_ts) else feed_block)
+        state["diagnostic_request_at"] = request_at       # consume once, even when blocked or interrupted halfway through
+        for repo in routes:
+            state["delivery"][repo]["diagnostic"] = {"at": now_ts, "result": reason or "not_attempted"}
+        save()
+        if not reason:
+            for url in dict.fromkeys(routes.values()):
+                if quiet(clock()):
+                    break
+                post(url, "Inbox delivery test", "Delivery check only. No reply needed.", 3, "diagnostic")
+
+    now_ts = clock()
+    day = _local(now_ts).date().isoformat()
+    if quiet(now_ts) or minutes_of_day(now_ts) < DIGEST_AT or day <= (state["delivery_check_day"] or ""):
+        return
+    topic = _private_line(directory, DELIVERY_CHECK_TOPIC_FILE)
+    if not _CHECK_TOPIC.fullmatch(topic) or topic.endswith("-approvals"):
+        return
+    url = f"{channel['base']}/{topic}"
+    if url in (channel["url"], channel["reply_url"], *routes.values()):
+        return
+    counts = dict.fromkeys((*_REPO_LETTER, "other"), 0)
+    for key, candidate in candidates.items():
+        if state["items"].get(key, {}).get("state") not in ("answered", "withdrawn"):
+            repo = candidate["task_ref"].split(":", 1)[0]
+            counts[repo if repo in counts else "other"] += 1
+    summary = "\n".join(f"{repo}: {count} outstanding" for repo, count in counts.items())
+    state["delivery_check_day"] = day                     # post() saves the day and the attempt together before sending
+    post(url, "Daily inbox delivery check", f"{day}\n{summary}\nDelivery check only. No reply needed.", 2, "publish", "_daily")
+
+
 def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, apply, digest_facts, send_fn, fetch_fn,
-                  delete_fn, review=None, *, bind_reply_id=False) -> str:
+                  delete_fn, review=None, *, bind_reply_id=False, config_dir=None) -> str:
     now_ts = clock()
     state = _read_state(state_path)
     if state["owner"] != owner or state["channel"] != channel["fingerprint"]:
@@ -1122,6 +1239,41 @@ def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, appl
         state["published"] = (state["published"] + pub)[-MAX_PUBLISHED:]
         pub.clear()
         _write_state(state_path, state)
+
+    routes = channel.get("routes") or {}
+    route_keys = {url: [repo for repo, target in routes.items() if target == url] for url in set(routes.values())}
+    route_keys.setdefault(channel["url"], ["_shared"])
+    delivery = state["delivery"] = {key: state["delivery"].get(key, {}) for key in (*routes, "_shared", "_daily")}
+
+    def record(url, field, stamp, result, route=None):
+        keys = (route,) if route else route_keys.get(url, ())
+        for key in keys:
+            delivery[key][field] = {"at": stamp, "result": result}
+
+    def post(url, title, body, priority, field="publish", route=None, *, finish=True):
+        stamp = clock()
+        record(url, field, stamp, "ambiguous", route)
+        if field == "diagnostic":
+            record(url, "publish", stamp, "ambiguous")
+        save()                            # a stop during I/O preserves an explicitly ambiguous attempt
+        result, refused = _post_result(send_fn, {**channel, "url": url}, title, body, priority)
+        record(url, field, stamp, result, route)
+        if field == "diagnostic":
+            record(url, "publish", stamp, result)
+        if finish:
+            save()
+        return result, refused
+
+    def observed_send(target, title, body, priority):
+        # Acknowledgements keep their existing reply checkpoint and health behaviour.
+        stamp = clock()
+        result, _ = _post_result(send_fn, target, title, body, priority)
+        record(target["url"], "publish", stamp, result)
+        return result == "accepted"
+
+    for item in state["items"].values():
+        if item["state"] == "open" and item.get("first_sent_at") is None:
+            item["first_sent_at"] = item["sent_at"]        # legacy state only knows the recorded send time
 
     mode = "two-way" if channel.get("routes") else "one-way"
     if state.get("mode") != mode and not (state.get("mode") is None and mode == "one-way"):
@@ -1146,6 +1298,7 @@ def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, appl
     outcome = []
     # 1. what is owed now (so a withdrawn item can never be confirmed by a reply processed after it)
     candidates = {item_key(c): c for c in gather()}
+    expired_items = {}
     for key, cand in sorted(candidates.items(), key=lambda kv: rank(kv[1])):
         if key not in state["items"] and len(state["items"]) < MAX_ITEMS:
             state["items"][key] = {"id": key, "kind": cand["kind"], "state": "queued", "seen_at": now_ts, "name": None,
@@ -1169,35 +1322,42 @@ def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, appl
             item.update(label=None, state="queued", seen_at=now_ts, fp=candidates[key].get("fp"), sent_at=None, name=None,
                         ask=None, detail=None, retry_at=None, opened_at=candidates[key].get("opened_at"),
                         card_line=plain(candidates[key].get("card_line") or candidates[key].get("title") or "", 90))
+            item.update(first_sent_at=None, unconfirmed_at=None, resends=0)
             if state.get("echo") and state["echo"].get("item") == key:
                 state["echo"] = None
         if item["state"] in ("answered", "withdrawn", "parked") and now_ts - item.get("done_at", item["seen_at"]) > 3 * 86400:
+            expired_items[key] = item["state"]
             del state["items"][key]
-        elif item["state"] == "open" and now_ts - item.get("sent_at", now_ts) > PARK_AFTER_SECONDS:
-            item["state"] = "parked"                        # silence is never consent; it only stops being offered
-            item["done_at"] = now_ts
-            _retire(state, item)
-        elif item["state"] == "open" and item.get("fmt") != PACKAGE_FORMAT:
+        elif (item["state"] == "open" and item.get("fmt") != PACKAGE_FORMAT
+              and now_ts - item["first_sent_at"] < PARK_AFTER_SECONDS):
             _retire(state, item)
             item.update(state="queued", seen_at=now_ts - BATCH_WAIT_SECONDS, sent_at=None, ask=None, retry_at=None, unconfirmed_at=None,
                         topic=None, name=None, detail=None)   # shown in an older layout: the owner is shown the current one
             if state.get("echo") and state["echo"].get("item") == key:
                 state["echo"] = None
-        elif item["state"] == "open" and item.get("unconfirmed_at") and now_ts - item["unconfirmed_at"] > UNCONFIRMED_RESEND_SECONDS:
-            item.update(state="queued", seen_at=now_ts - BATCH_WAIT_SECONDS, sent_at=None, ask=None, retry_at=None,
-                        unconfirmed_at=None, topic=None, resends=1)   # the post may never have arrived: a duplicate is harmless, a missing approval is not
     # 2. replies (a first run only records what is already on the topic: older words answer nothing we asked)
     feed_ok = True
     health = {"sends_ok": True}                             # becomes False if any post this cycle failed or timed out
+    polls = {}
     try:
         reader = fetch_fn or (fetch_two_way if channel.get("routes") else fetch_replies)
         since = str(int(state["started"])) if channel.get("routes") else ("all" if state["cursor"] is None else str(state["cursor"]))
-        messages = reader(channel, since)
+        messages = list(reader({**channel, "_polls": polls}, since))
     except Exception as exc:
         log.warning("owner inbox poll failed: %s", type(exc).__name__)
         messages, feed_ok = [], False
         if first:
             state["started"] = None                         # nothing was recorded: the next cycle is still the first
+    for url in route_keys:
+        result = polls.get(url, "not_polled") if polls else ("ok" if feed_ok else "failed")
+        record(url, "poll", clock(), result)
+    if first:
+        started = state["started"]
+        state["started"] = None                           # a stop while bootstrapping must still ignore the backlog
+        save()
+        state["started"] = started
+    else:
+        save()
     handled = 0
     for message in messages:
         if message["id"] in state["processed"]:
@@ -1271,7 +1431,7 @@ def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, appl
                 elif not say:
                     say = f"I could not save that reply. {reply_formats()}"
             before = len(pub)
-            delivered = _say(reply_ch, send_fn, state, now_ts, say, health)
+            delivered = _say(reply_ch, observed_send, state, now_ts, say, health)
             ack = pub[-1] if len(pub) > before else None
             echo = state.get("echo")
             if echo and echo.get("armed_at") is None:
@@ -1286,73 +1446,150 @@ def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, appl
             log.warning("owner inbox reply failed: %s", type(exc).__name__)
             state["echo"] = None
             before = len(pub)
-            delivered = _say(reply_ch, send_fn, state, now_ts, f"I could not process that reply. {reply_formats()}", health)
+            delivered = _say(reply_ch, observed_send, state, now_ts, f"I could not process that reply. {reply_formats()}", health)
             health["sends_ok"] = False
             _log_owner(state, message, original, "error", now_ts, state_path.parent / "owner_messages.jsonl",
                        pub[-1] if len(pub) > before else None, format_ack=delivered)
         save()                   # each reply is durable before the next, so a crash replays at most one
-    # 3. every waiting approval is shown at once (only quiet hours hold them), each slot reserved durably BEFORE its post.
-    #    Authoring is bounded per cycle, so a long queue goes out over a few cycles. No digest and no status message is ever
-    #    posted: the approval topics carry required approvals and nothing else.
-    queued = sorted((i for i in state["items"].values() if i["state"] == "queued" and now_ts - i["seen_at"] >= BATCH_WAIT_SECONDS
-                     and now_ts >= (i.get("retry_at") or 0)), key=lambda i: rank(i))
+    # 3. Read waiting replies before changing the send identity of an open card.
+    now_ts = clock()
+    unread = handled >= MAX_REPLIES_PER_CYCLE and any(
+        message["id"] not in state["processed"] and message["id"] not in state["published"]
+        and AGENT_TAG not in (message.get("tags") or []) for message in messages)
+    feed_block = "poll_failed" if not feed_ok else "unread_replies" if unread else ""
     echo = state.get("echo")
-    held_topic = None                                       # a pending confirmation owns its topic's next "yes": nothing new lands there
-    if echo and echo.get("armed_at") is not None and now_ts < echo.get("expires", 0):
-        held_topic = state["items"].get(echo.get("item"), {}).get("topic")
+    pending = echo if echo and now_ts < echo.get("expires", 0) else None
+    confirmation_topic = None
+    if pending:
+        confirmation_topic = state["items"].get(pending["item"], {}).get("topic")
+    held_topic = confirmation_topic if pending and pending.get("armed_at") is not None else None
+
+    def target_for(candidate):
+        repo = candidate["task_ref"].split(":", 1)[0] if candidate["kind"] in ("approval", "fix_round_limit") else ""
+        return routes.get(repo)
+
+    for key in (*routes, "_shared"):
+        delivery[key]["suppressed"] = {"at": now_ts, "counts": {}}
+
+    def suppress(url, reason):
+        for key in route_keys[url]:
+            counts = delivery[key]["suppressed"]["counts"]
+            counts[reason] = counts.get(reason, 0) + 1
+
+    waiting, repeats = [], []
+    for key, candidate in candidates.items():
+        item = state["items"].get(key)
+        url = target_for(candidate) or channel["url"]
+        if item is None:
+            expired_state = expired_items.get(key)
+            reason = "deduplicated" if expired_state == "parked" else "already_decided" if expired_state else "state_limit"
+            suppress(url, reason)
+            continue
+        if item["state"] == "queued":
+            waiting.append(item)
+            continue
+        if item["state"] in ("answered", "withdrawn"):
+            suppress(url, "already_decided")
+            continue
+        if item["state"] != "open":
+            suppress(url, "deduplicated")
+            continue
+
+        short_retry = item.get("unconfirmed_at") and now_ts - item["unconfirmed_at"] > UNCONFIRMED_RESEND_SECONDS
+        expired = now_ts - item["first_sent_at"] >= PARK_AFTER_SECONDS
+        if not expired and (item.get("thread") or (not short_retry and now_ts - item["sent_at"] < MISSED_RESEND_SECONDS)):
+            suppress(url, "deduplicated")
+            continue
+        if pending and (item["id"] == pending["item"] or (confirmation_topic and confirmation_topic in (item.get("topic"), url))):
+            suppress(url, "confirmation_pending")
+        elif feed_block or quiet(now_ts):
+            suppress(url, feed_block or "quiet_hours")
+        elif expired:
+            item.update(state="parked", done_at=now_ts)      # repeats cannot extend this revision's lifetime
+            _retire(state, item)
+            suppress(url, "deduplicated")
+        else:
+            repeats.append(item)
+
     attempts = 0
-    for item in queued:
-        if attempts >= MAX_PACKAGES_PER_CYCLE or interrupt_allowed(state, clock()):
-            break                                           # every authoring attempt counts, so a failing author cannot stall the cycle
-        cand_ = candidates[item["id"]]
-        repo = str(cand_.get("task_ref") or "").split(":", 1)[0] if cand_.get("kind") in {"approval", "fix_round_limit"} else ""
-        route = (channel.get("routes") or {}).get(repo)
-        if held_topic and (route or channel["url"]) == held_topic:
+    for item in [*sorted(waiting, key=rank), *sorted(repeats, key=rank)]:
+        candidate = candidates[item["id"]]
+        route = target_for(candidate)
+        url = route or channel["url"]
+        repeat = item["state"] == "open"
+        if not repeat and now_ts - item["seen_at"] < BATCH_WAIT_SECONDS:
+            suppress(url, "batch_wait")
             continue
+        if now_ts < (item.get("retry_at") or 0):
+            suppress(url, "retry_wait")
+            continue
+        if interrupt_allowed(state, clock()):
+            suppress(url, "quiet_hours")
+            continue
+        if url == held_topic:
+            suppress(url, "confirmation_pending")
+            continue
+        if attempts >= MAX_PACKAGES_PER_CYCLE:
+            suppress(url, "per_cycle_limit")
+            continue
+
+        # Every authoring attempt counts, including one that cannot produce a package.
         attempts += 1
-        package = _package(cand_, item, author, state)
-        if package is None:                                 # an item that cannot be worded must never starve the ones behind it
-            item["retry_at"] = clock() + 6 * 3600
-            continue
+        previous = item.copy()
+        if repeat:
+            item.update(state="queued", seen_at=now_ts - BATCH_WAIT_SECONDS, sent_at=None, ask=None, retry_at=None,
+                        unconfirmed_at=None, topic=None, name=None, detail=None, msg=None, thread=[])
+            if previous.get("unconfirmed_at"):
+                item["resends"] = 1
+        package = _package(candidate, item, author, state)
         now_ts = clock()
-        if quiet(now_ts):                                   # authoring can take a while: the quiet window is checked again
-            break
-        refused = []
-        target = {**channel, "url": route, "_refused": refused} if route else channel         # chosen BEFORE the slot is spent
-        item.update(state="open", sent_at=now_ts, ask=package[1].split("\n")[0], topic=target["url"])
+        if package is None or quiet(now_ts):
+            if repeat:
+                item.clear()
+                item.update(previous)
+            if package is None:
+                item["retry_at"] = now_ts + 6 * 3600
+            suppress(url, "no_package" if package is None else "quiet_hours")
+            continue
+
+        first_sent = previous.get("first_sent_at")
+        item.update(state="open", sent_at=now_ts, ask=package[1].split("\n")[0], topic=url, fmt=PACKAGE_FORMAT,
+                    first_sent_at=now_ts if first_sent is None else first_sent)
         state["interrupts"] = (state["interrupts"] + [now_ts])[-MAX_PROCESSED:]
-        save()                     # the slot is spent before the post, so a lost write can never resend
-        sent = False
-        before = len(pub)
-        try:
-            sent = bool(send_fn(target, package[0], package[1], 4))
-            if not sent and route and set(refused) & {401, 403, 404} and not quiet(clock()) and channel["url"] != held_topic:
-                log.warning("owner inbox: the routed approval topic refused the package; using the shared channel")
-                sent = bool(send_fn(channel, package[0], package[1], 4))
-                if sent:
-                    item["topic"] = channel["url"]
-        except Exception as exc:
-            # A timeout or reset is AMBIGUOUS: the broker may have accepted the post. The reservation is kept, so the worst
-            # case is one package the owner may not have seen (it stays open), never two.
-            log.warning("owner inbox send outcome unknown: %s", type(exc).__name__)
-            sent = True
-            if not item.get("resends"):
-                item["unconfirmed_at"] = now_ts                 # offered once more if nothing comes of it; never a second time
-            health["sends_ok"] = False
-            outcome.append("interrupt_unconfirmed")
-        if sent:
-            item["fmt"] = PACKAGE_FORMAT
-            if len(pub) > before:
-                item["msg"] = pub[-1]                           # the id of the message that shows this request
+        result, refused = post(url, *package, 4, finish=False)
+        if (result == "refused" and route and set(refused) & {401, 403, 404}
+                and not quiet(clock()) and channel["url"] != (confirmation_topic if repeat else held_topic)):
+            log.warning("owner inbox: the routed approval topic refused the package; using the shared channel")
+            result, _ = post(channel["url"], *package, 4, finish=False)
+            if result == "accepted":
+                item["topic"] = channel["url"]
+        if result in ("accepted", "ambiguous"):
+            if result == "accepted" and repeat:
+                _retire(state, previous)                 # delete only after the replacement is accepted
+            if pub:
+                item["msg"] = pub[-1]
+            if result == "ambiguous":
+                if not repeat and not item.get("resends"):
+                    item["unconfirmed_at"] = now_ts
+                health["sends_ok"] = False
+                outcome.append("interrupt_unconfirmed")
             outcome.append("interrupt")
-        else:                                               # the server answered and refused: a definite failure, retried later
+        else:
             health["sends_ok"] = False
-            item.update(state="queued", retry_at=now_ts + SEND_RETRY_SECONDS)
-            if now_ts in state["interrupts"]:
-                state["interrupts"].remove(now_ts)              # the slot is returned (one entry, not every package at that instant)
+            if repeat:
+                item.clear()
+                item.update(previous)                    # definite failure: the previous offer can still be answered
+            else:
+                item.update(state="queued", first_sent_at=first_sent)
+            item["retry_at"] = now_ts + SEND_RETRY_SECONDS
+            state["interrupts"].pop()
+        save()                                           # persist the package and broker result before the next attempt
+
+    if config_dir is not None:
+        _run_delivery_checks(config_dir, channel, state, candidates, clock, feed_block, pending is not None, post, save)
     if review is not None and not quiet(now_ts) and now_ts - (float(state.get("review_at") or 0) if float(state.get("review_at") or 0) <= now_ts else 0.0) >= REVIEW_EVERY_SECONDS:
         try:                                                # every few hours, what the owner wrote that was not acted on is reviewed
-            if review(state, channel, send_fn, now_ts) is not None:
+            if review(state, channel, observed_send, now_ts) is not None:
                 state["review_at"] = now_ts                 # a pass with nothing to review makes no model call and is tried again next cycle
         except Exception as exc:
             log.warning("owner topic review failed: %s", type(exc).__name__)
