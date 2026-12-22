@@ -411,30 +411,49 @@ def test_shipped_estate_config_lab_worker_local():
     assert lab["worker"]["transport"] == "local"
 
 
-def test_resolve_alias_bound_and_live(fixture_config, monkeypatch):
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
-    result = estate_router.resolve_alias("local-fast")
+def test_no_shipped_host_uses_the_removed_verified_key():
+    estate = yaml.safe_load((Path(__file__).parents[1] / "config" / "estate.yaml").read_text())
+    assert estate["hosts"]
+    assert [h["id"] for h in estate["hosts"] if "verified" in h] == []
+
+
+def test_legacy_verified_key_no_longer_confirms_identity():
+    assert estate_router.host_static_state({"verified": True})["identity_verified"] is False
+
+
+def test_resolve_alias_bound_and_live(fixture_config):
+    result = estate_router.resolve_alias("local-fast", "test-lab")
     assert result == {
         "alias": "local-fast", "resolved": True,
-        "concrete_model": "test-model-fast", "evidence": None,
+        "concrete_model": "test-model-fast", "evidence": "t",
     }
+
+
+def test_resolve_alias_requires_a_host_and_none_resolves_nowhere(fixture_config):
+    with pytest.raises(TypeError):
+        estate_router.resolve_alias("local-fast")
+    result = estate_router.resolve_alias("local-fast", None)
+    assert result["resolved"] is False
+    assert "concrete_model" not in result
 
 
 def test_resolve_alias_bound_but_not_live_fails_truthfully(fixture_config, monkeypatch):
     """P9 fault test: a config binding alone is not proof the model is
     actually loadable right now (Ollama could be down, model removed)."""
-    monkeypatch.setattr(
-        estate_router, "_ollama_model_live",
-        lambda model, timeout=3.0: (False, "Ollama unreachable at http://127.0.0.1:11434: connection refused"),
-    )
-    result = estate_router.resolve_alias("local-fast")
+    import src.estate_worker_client as estate_worker_client
+    monkeypatch.setattr(estate_worker_client, "worker_inventory", lambda host_id, models=None: {"models": []})
+    result = estate_router.resolve_alias("local-fast", "test-lab")
     assert result["resolved"] is False
     assert "not currently live" in result["reason"]
     assert result["concrete_model"] == "test-model-fast"  # still reported, for diagnosis
 
 
 def test_resolve_alias_unbound_fails_truthfully_not_silently(fixture_config):
-    result = estate_router.resolve_alias("reasoning-strong")
+    models_path = fixture_config / "models.yaml"
+    data = yaml.safe_load(models_path.read_text())
+    data["capabilities"][1]["qualified_hosts"] = {"test-lab": {"evidence": "t"}}
+    models_path.write_text(yaml.safe_dump(data))
+    result = estate_router.resolve_alias("reasoning-strong", "test-lab")
     assert result["resolved"] is False
     assert "no evidence-backed binding" in result["reason"]
 
@@ -446,10 +465,8 @@ def test_resolve_alias_gpu_heavy_eligible_when_idle(fixture_config, monkeypatch)
     data = yaml.safe_load(models_path.read_text())
     data["capabilities"][1] = {"alias": "reasoning-strong", "binding": "test-heavy-model", "gpu_priority": "yield_to_experiment", "qualified_hosts": {"test-lab": {"evidence": "t"}, "test-home": {"evidence": "t"}}}
     models_path.write_text(yaml.safe_dump(data))
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
-    monkeypatch.setattr(estate_router, "experiment_priority_active", lambda: (False, "idle"))
 
-    result = estate_router.resolve_alias("reasoning-strong")
+    result = estate_router.resolve_alias("reasoning-strong", "test-lab")
     assert result["resolved"] is True
     assert result["concrete_model"] == "test-heavy-model"
 
@@ -463,19 +480,20 @@ def test_resolve_alias_gpu_heavy_withheld_when_experiment_active(fixture_config,
     data = yaml.safe_load(models_path.read_text())
     data["capabilities"][1] = {"alias": "reasoning-strong", "binding": "test-heavy-model", "gpu_priority": "yield_to_experiment", "qualified_hosts": {"test-lab": {"evidence": "t"}, "test-home": {"evidence": "t"}}}
     models_path.write_text(yaml.safe_dump(data))
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
-    monkeypatch.setattr(estate_router, "experiment_priority_active", lambda: (True, "robotics run reserved"))
+    import src.estate_worker_client as estate_worker_client
+    monkeypatch.setattr(estate_worker_client, "worker_health",
+                        lambda host_id: {"gpu_yield": {"active": True, "reason": "robotics run reserved"}})
 
-    heavy = estate_router.resolve_alias("reasoning-strong")
+    heavy = estate_router.resolve_alias("reasoning-strong", "test-lab")
     assert heavy["resolved"] is False
     assert "experiment priority active" in heavy["reason"]
 
-    light = estate_router.resolve_alias("local-fast")
+    light = estate_router.resolve_alias("local-fast", "test-lab")
     assert light["resolved"] is True
 
 
 def test_resolve_alias_unknown(fixture_config):
-    result = estate_router.resolve_alias("does-not-exist")
+    result = estate_router.resolve_alias("does-not-exist", "test-lab")
     assert result["resolved"] is False
     assert "unknown alias" in result["reason"]
 
@@ -485,7 +503,7 @@ def test_malformed_config_fails_cleanly_not_a_raw_traceback(fixture_config):
     raise a clear, catchable error, not an unhandled yaml.YAMLError."""
     (fixture_config / "models.yaml").write_text("not: valid: yaml: [")
     with pytest.raises(estate_router.RoutingConfigError, match="models.yaml is malformed"):
-        estate_router.resolve_alias("local-fast")
+        estate_router.resolve_alias("local-fast", "test-lab")
 
 
 def test_resolve_route_deterministic_task_needs_no_model(fixture_config, monkeypatch):
@@ -498,7 +516,6 @@ def test_resolve_route_deterministic_task_needs_no_model(fixture_config, monkeyp
 
 def test_resolve_route_bound_alias_resolves_to_local(fixture_config, monkeypatch):
     monkeypatch.setattr(estate_router, "_record_decision", lambda *a, **k: "fake-decision-id")
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
     route = estate_router.resolve_route({
         "task_class": "coding", "requirements": {"capabilities": ["local-fast"]},
     })
@@ -512,7 +529,6 @@ def test_resolve_route_validates_all_capabilities_not_just_first(fixture_config,
     first.' Two capabilities requested, first bound+live, second unbound
     — the route must fail even though capabilities[0] alone would pass."""
     monkeypatch.setattr(estate_router, "_record_decision", lambda *a, **k: "fake-decision-id")
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
     route = estate_router.resolve_route({
         "task_class": "coding",
         "requirements": {"capabilities": ["local-fast", "reasoning-strong"]},
@@ -526,7 +542,6 @@ def test_resolve_route_validates_all_capabilities_not_just_first(fixture_config,
 
 def test_resolve_route_all_capabilities_resolved_succeeds(fixture_config, monkeypatch):
     monkeypatch.setattr(estate_router, "_record_decision", lambda *a, **k: "fake-decision-id")
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
     (fixture_config / "models.yaml").write_text(yaml.safe_dump({
         "capabilities": [
             {"alias": "local-fast", "binding": "test-model-fast", "qualified_hosts": {"test-lab": {"evidence": "t"}, "test-home": {"evidence": "t"}}},
@@ -563,7 +578,6 @@ def test_resolve_route_explicit_requested_host_fails_truthfully_when_ineligible(
 
 def test_resolve_route_quality_floor_never_fabricated(fixture_config, monkeypatch):
     monkeypatch.setattr(estate_router, "_record_decision", lambda *a, **k: "fake-decision-id")
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
     route = estate_router.resolve_route({
         "task_class": "coding",
         "requirements": {"capabilities": ["local-fast"]},
@@ -638,7 +652,6 @@ def _fake_placement(host_id: str) -> dict:
 
 def test_run_task_executes_local_route_and_persists_outcome(fixture_config, monkeypatch):
     monkeypatch.setattr(estate_router, "_record_decision", lambda *a, **k: "fake-decision-id")
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
 
     def fake_dispatch(host_id, executor, task, **k):
         assert executor == "local"
@@ -666,7 +679,6 @@ def test_run_task_passes_multimodal_objective_through_unmodified(fixture_config,
     tasks had to bypass run_task() and call resolve_route()+llm_call
     directly."""
     monkeypatch.setattr(estate_router, "_record_decision", lambda *a, **k: "fake-decision-id")
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
     received = {}
 
     def fake_dispatch(host_id, executor, task, **k):
@@ -691,7 +703,6 @@ def test_run_task_passes_multimodal_objective_through_unmodified(fixture_config,
 
 def test_run_task_marks_empty_output_as_failed_gate(fixture_config, monkeypatch):
     monkeypatch.setattr(estate_router, "_record_decision", lambda *a, **k: "fake-decision-id")
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
 
     def fake_dispatch(host_id, executor, task, **k):
         return {"ok": True, "output": "", "latency_ms": 5, "placement": _fake_placement(host_id)}
@@ -726,7 +737,6 @@ def test_run_task_records_worker_disappearance_as_failed_not_a_crash(fixture_con
     fails. `_dispatch_read_only` is the seam this crosses now (Stage 3),
     not `execute_local` directly, which only ever runs worker-side."""
     monkeypatch.setattr(estate_router, "_record_decision", lambda *a, **k: "fake-decision-id")
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
 
     def fake_dispatch(host_id, executor, task, **k):
         return {
@@ -760,7 +770,6 @@ def test_run_task_local_dispatch_failure_is_not_executed(fixture_config, monkeyp
     pre-execution admission/authority refusals that never reach
     dispatch)."""
     monkeypatch.setattr(estate_router, "_record_decision", lambda *a, **k: "fake-decision-id")
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
 
     def fake_dispatch(host_id, executor, task, **k):
         return {
@@ -819,7 +828,6 @@ def test_run_task_local_placement_mismatch_preserves_observed_host_in_telemetry(
     actually attested wrongly, via
     `actual_route = "placement_mismatch:<observed-host>"`."""
     monkeypatch.setattr(estate_router, "_record_decision", lambda *a, **k: "fake-decision-id")
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
 
     def fake_dispatch(host_id, executor, task, **k):
         return {
@@ -882,7 +890,6 @@ def test_run_task_worker_unreachable_leaves_actual_route_unset(fixture_config, m
     not fabricate a `placement_mismatch:*` actual_route -- that string is
     reserved for a genuine observed-but-wrong attestation."""
     monkeypatch.setattr(estate_router, "_record_decision", lambda *a, **k: "fake-decision-id")
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
 
     def fake_dispatch(host_id, executor, task, **k):
         return {
@@ -1049,7 +1056,6 @@ def test_run_task_unresolvable_paid_provider_fails_truthfully_not_silently(fixtu
 
 def test_run_task_local_route_without_objective_does_not_execute(fixture_config, monkeypatch):
     monkeypatch.setattr(estate_router, "_record_decision", lambda *a, **k: "fake-decision-id")
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
     called = []
     monkeypatch.setattr(estate_router, "execute_local", lambda *a, **k: called.append(1))
 
@@ -1172,7 +1178,6 @@ def test_run_task_end_to_end_uses_bounded_context(fixture_config, monkeypatch):
     this test's job is only to prove the bounded-context selection
     still runs on that path."""
     monkeypatch.setattr(estate_router, "_record_decision", lambda *a, **k: "fake-decision-id")
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
     monkeypatch.setattr(estate_router, "_update_decision_outcome", lambda *a, **k: None)
 
     import src.model_context as model_context
@@ -1212,7 +1217,7 @@ def test_model_config_change_and_rollback_both_take_effect_live(fixture_config):
     models_path = fixture_config / "models.yaml"
     original = yaml.safe_load(models_path.read_text())
 
-    assert estate_router.resolve_alias("local-fast")["concrete_model"] == "test-model-fast"
+    assert estate_router.resolve_alias("local-fast", "test-lab")["concrete_model"] == "test-model-fast"
 
     # Simulate a model/config change (e.g. a binding swap during an
     # incident) landing live.
@@ -1221,12 +1226,12 @@ def test_model_config_change_and_rollback_both_take_effect_live(fixture_config):
         if cap["alias"] == "local-fast":
             cap["binding"] = "test-model-changed"
     models_path.write_text(yaml.safe_dump(changed))
-    assert estate_router.resolve_alias("local-fast")["concrete_model"] == "test-model-changed"
+    assert estate_router.resolve_alias("local-fast", "test-lab")["concrete_model"] == "test-model-changed"
 
     # Roll it back — must take effect immediately too, not just the
     # forward change.
     models_path.write_text(yaml.safe_dump(original))
-    assert estate_router.resolve_alias("local-fast")["concrete_model"] == "test-model-fast"
+    assert estate_router.resolve_alias("local-fast", "test-lab")["concrete_model"] == "test-model-fast"
 
 
 class TestResolveCodexBinary:
@@ -2057,68 +2062,8 @@ def test_implementation_mode_without_active_lease_hard_fails(fixture_config, mon
     assert called == []
 
 
-def test_codex_write_authority_denies_live_checkout_path_even_if_leased(fixture_config, monkeypatch, tmp_path):
-    repo_path = tmp_path / "test-repo"
-    repo_path.mkdir()
-    (fixture_config / "repositories.yaml").write_text(yaml.safe_dump({
-        "repos": [{"id": "test-repo", "path": str(repo_path)}],
-    }))
-    monkeypatch.setattr(
-        estate_router,
-        "active_lease_for_repo",
-        lambda repo_id, host_id: {
-            "lease_id": "lease-1",
-            "repo_id": repo_id,
-            "host_id": host_id,
-            "worktree_path": str(repo_path),
-            "branch": "feature/demo",
-            "allowed_write_scope": "repo",
-        },
-    )
-    monkeypatch.setattr(estate_router.worktree_ops, "is_live_checkout_path", lambda repo_id, path: True)
-
-    result = estate_router._codex_write_authority("test-repo", "test-lab")
-
-    assert result["ok"] is False
-    assert "live registered checkout" in result["error"]
-
-
-def test_codex_write_authority_denies_invalid_or_mismatched_worktree(fixture_config, monkeypatch, tmp_path):
-    repo_path = tmp_path / "test-repo"
-    repo_path.mkdir()
-    bad_worktree = tmp_path / "not-a-real-worktree"
-    bad_worktree.mkdir()
-    (fixture_config / "repositories.yaml").write_text(yaml.safe_dump({
-        "repos": [{"id": "test-repo", "path": str(repo_path)}],
-    }))
-    monkeypatch.setattr(
-        estate_router,
-        "active_lease_for_repo",
-        lambda repo_id, host_id: {
-            "lease_id": "lease-1",
-            "repo_id": repo_id,
-            "host_id": host_id,
-            "worktree_path": str(bad_worktree),
-            "branch": "feature/demo",
-            "allowed_write_scope": "repo",
-        },
-    )
-    monkeypatch.setattr(estate_router.worktree_ops, "is_live_checkout_path", lambda repo_id, path: False)
-    monkeypatch.setattr(
-        estate_router.worktree_ops,
-        "verify_worktree",
-        lambda repo_id, path, branch: {"ok": False, "reason": "path is not a registered linked git worktree for this repo"},
-    )
-
-    result = estate_router._codex_write_authority("test-repo", "test-lab")
-
-    assert result["ok"] is False
-    assert "failed verification" in result["error"]
-
-
 def test_scenario_b_repetitive_compute_dispatches_to_remote_local_executor(fixture_config, monkeypatch):
     monkeypatch.setattr(estate_router, "_record_decision", lambda *a, **k: "remote-decision")
-    monkeypatch.setattr(estate_router, "_ollama_model_live", lambda model, timeout=3.0: (True, "live"))
 
     def fake_dispatch(host_id, executor, task, **kwargs):
         return {"ok": True, "output": "scan complete", "latency_ms": 4, "placement": _fake_placement(host_id)}
@@ -2139,7 +2084,8 @@ def test_scenario_b_repetitive_compute_dispatches_to_remote_local_executor(fixtu
 
 @pytest.mark.parametrize(
     ("executor", "expected_sandbox"),
-    [("execute_codex", "read-only"), ("execute_codex_write", "workspace-write")],
+    # The write case is the call the leased worker runner makes.
+    [("execute_codex", "read-only"), ("_execute_codex_with_sandbox", "workspace-write")],
 )
 def test_codex_lanes_preserve_distinct_sandbox_authority(
         runtime_db, fixture_config, monkeypatch, tmp_path, executor, expected_sandbox):
@@ -2161,27 +2107,8 @@ def test_codex_lanes_preserve_distinct_sandbox_authority(
 
     monkeypatch.setattr(subprocess, "Popen", FakeProc)
     fn = getattr(estate_router, executor)
-    if executor == "execute_codex_write":
-        # Stage 6: the direct in-process write lane fails closed and never
-        # launches a process (the worker lane owns workspace-write).
-        result = estate_router.execute_codex_write("do it", repo_id="test-repo", host_id="test-lab")
-        assert result["ok"] is False and result["authority_denied"] is True
-        assert "args" not in captured
-        return
-    if executor == "execute_codex_write":  # pragma: no cover - retained for Stage 9 removal
-        worktree_path = tmp_path / "isolated-worktree"
-        worktree_path.mkdir()
-        monkeypatch.setattr(estate_router, "resolve_repo_path", lambda repo_id: str(tmp_path))
-        monkeypatch.setattr(estate_router, "active_lease_for_repo", lambda repo_id, host_id: {
-            "lease_id": "lease-1", "worktree_path": str(worktree_path), "branch": "feature/demo", "allowed_write_scope": "repo",
-        })
-        monkeypatch.setattr(estate_router.worktree_ops, "is_live_checkout_path", lambda repo_id, path: False)
-        monkeypatch.setattr(
-            estate_router.worktree_ops,
-            "verify_worktree",
-            lambda repo_id, path, branch: {"ok": True, "path": str(worktree_path), "branch": branch},
-        )
-        result = fn("do it", repo_id="test-repo", host_id="test-lab")
+    if expected_sandbox == "workspace-write":
+        result = fn("do it", sandbox=expected_sandbox, provider="codex", timeout=30, cwd=str(tmp_path))
     else:
         result = fn("do it", cwd=str(tmp_path))
 

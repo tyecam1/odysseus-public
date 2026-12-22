@@ -36,6 +36,7 @@ _TERMINAL_STATES = frozenset({"succeeded", "failed", "timed_out"})
 _EXECUTION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _WORKER_CAPABILITIES_PATH = Path.home() / ".aoteru" / "worker_capabilities.json"
 _WORKER_SELFTEST_SENTINEL_PATH = Path.home() / ".aoteru" / "worker_selftest_enabled"
+_EXPERIMENT_RESERVATION_PATH = Path.home() / ".aoteru" / "experiment_reservation.json"
 
 
 class _PerCall(threading.local):
@@ -327,6 +328,50 @@ def _in_flight_execution_ids() -> list[str]:
     return sorted(result)
 
 
+def experiment_priority_active() -> tuple[bool, str]:
+    """P12.4: robotics experiments outrank background Aoteru model use
+    (boundary 5). Two independent signals, either is sufficient — an
+    explicit host-local reservation file the operator/experiment tooling
+    sets (`~/.aoteru/experiment_reservation.json`, never committed, same
+    host-local convention as `~/.aoteru/config.local.json`), or live
+    measured evidence: a non-Ollama process already holding significant
+    GPU memory on this shared RTX 3080. Prefers this simple signal pair
+    over a scheduler redesign — no existing host-load/reservation
+    mechanism was found in a targeted search of src/ and core/ before
+    this was added."""
+    if _EXPERIMENT_RESERVATION_PATH.exists():
+        try:
+            data = json.loads(_EXPERIMENT_RESERVATION_PATH.read_text())
+        except Exception:
+            data = {}
+        if data.get("active"):
+            return True, data.get("reason") or "experiment_reservation.json: active"
+
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except Exception:
+        return False, "no reservation; nvidia-smi unavailable for live GPU load check"
+    if proc.returncode == 0:
+        for line in proc.stdout.strip().splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) < 3:
+                continue
+            pid, name, mem = parts[0], parts[1], parts[2]
+            if "ollama" in name.lower():
+                continue
+            try:
+                mem_mib = float(mem)
+            except ValueError:
+                continue
+            if mem_mib >= 500:
+                return True, f"live GPU load: non-ollama process {name!r} (pid {pid}) using {mem_mib:.0f}MiB"
+    return False, "no reservation; no significant non-ollama GPU load"
+
+
 def _verb_health(payload: dict) -> dict:
     if payload:
         raise WorkerError("bad_request", "health payload must be empty")
@@ -337,7 +382,7 @@ def _verb_health(payload: dict) -> dict:
     glm_available = glm_launcher.is_file() and os.access(glm_launcher, os.X_OK)
     flash_launcher = estate_router._glm_variant_launcher_path("flash")
     flash_available = flash_launcher is not None and flash_launcher.is_file() and os.access(flash_launcher, os.X_OK)
-    gpu_active, gpu_reason = estate_router.experiment_priority_active()
+    gpu_active, gpu_reason = experiment_priority_active()
     # Raw GPU readings only, and only on a host whose registry entry opts in (worker.gpu_admission); the
     # router classifies them. No block -> no sampling cost and no behaviour change.
     gpu_cfg = estate_router.host_gpu_admission_config(estate_router.current_host_id())

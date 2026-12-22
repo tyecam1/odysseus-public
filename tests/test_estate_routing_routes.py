@@ -332,7 +332,8 @@ class TestRunRouteEndToEnd:
         import src.estate_router as estate_router_mod
 
         codex_timeout = inspect.signature(estate_router_mod.execute_codex).parameters["timeout"].default
-        codex_write_timeout = inspect.signature(estate_router_mod.execute_codex_write).parameters["timeout"].default
+        # A write runs detached on the worker; only its wait is held by the route.
+        codex_write_timeout = inspect.signature(estate_router_mod.execute_write_via_worker).parameters["wait_timeout"].default
         local_sig = inspect.signature(estate_router_mod.execute_local).parameters
         local_worst_case = local_sig["timeout"].default * (1 + local_sig["max_retries"].default)
 

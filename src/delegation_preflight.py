@@ -9,7 +9,8 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
-from src import estate_router
+from src import estate_router, worktree_ops
+from src.estate_write_lane import _lease_authority
 
 
 LEGITIMATE_NONDELEGATION_REASONS = {
@@ -95,6 +96,27 @@ def _unit_task(unit: dict, capabilities: list[str]) -> dict:
         "routing": {**({"paid_provider": unit["paid_provider"]} if unit.get("paid_provider") is not None else {}),
                     "allow_paid_escalation": unit.get("allow_paid_escalation", False)},
     }
+
+
+def _write_authority(repo_id: str, host_id: str) -> dict:
+    """Prove an existing write lease and its worktree on this host, read-only.
+
+    `_lease_authority` is the write lane's own lease check; the other three
+    refusals need this host's filesystem. Never acquires a lease."""
+    if estate_router.resolve_repo_path(repo_id) is None:
+        return {"ok": False, "error": f"implementation mode cannot resolve registered repo {repo_id!r} on this host"}
+    authority = _lease_authority(repo_id, host_id)
+    if not authority["ok"]:
+        return authority
+    if worktree_ops.is_live_checkout_path(repo_id, authority["worktree_path"]):
+        return {"ok": False, "error": f"refusing implementation mode in live registered checkout for {repo_id!r}"}
+    verification = worktree_ops.verify_worktree(repo_id, authority["worktree_path"], authority["branch"])
+    if not verification["ok"]:
+        return {
+            "ok": False,
+            "error": f"active lease worktree for {repo_id!r} failed verification: {verification['reason']}",
+        }
+    return authority
 
 
 def delegation_preflight(units: Iterable[dict]) -> dict:
@@ -277,7 +299,7 @@ def delegation_preflight(units: Iterable[dict]) -> dict:
                 route_host = (route.get("route") or {}).get("host")
                 backend_host = estate_router.current_host_id()
                 authority = (
-                    estate_router._codex_write_authority(unit["repo"], backend_host)
+                    _write_authority(unit["repo"], backend_host)
                     if backend_host and backend_host == route_host else None
                 )
                 write_ready = bool(authority and authority.get("ok"))

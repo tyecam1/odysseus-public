@@ -50,7 +50,7 @@ def _call(verb, payload=None, expected_host_id="test-lab"):
 def test_health_shape(fixture_config, monkeypatch):
     monkeypatch.setattr(estate_worker, "_ollama_inventory", lambda: (True, [], None))
     monkeypatch.setattr(estate_worker.estate_router, "_codex_available", lambda: (True, "/bin/codex"))
-    monkeypatch.setattr(estate_worker.estate_router, "experiment_priority_active", lambda: (False, "idle"))
+    monkeypatch.setattr(estate_worker, "experiment_priority_active", lambda: (False, "idle"))
     response = _call("health")
     assert response["ok"] is True
     assert response["result"]["ollama"] == {
@@ -273,7 +273,7 @@ def test_every_worker_verb_leaves_core_database_unimported(fixture_config, monke
     monkeypatch.delitem(sys.modules, "core.database", raising=False)
     monkeypatch.setattr(estate_worker, "_ollama_inventory", lambda: (False, [], "offline"))
     monkeypatch.setattr(estate_worker.estate_router, "_codex_available", lambda: (False, "missing"))
-    monkeypatch.setattr(estate_worker.estate_router, "experiment_priority_active", lambda: (False, "idle"))
+    monkeypatch.setattr(estate_worker, "experiment_priority_active", lambda: (False, "idle"))
     monkeypatch.setattr(estate_worker, "_probe_repo", lambda repo: {
         "resolved": False, "path": None, "head_sha": None, "branch": None, "clean": False,
     })

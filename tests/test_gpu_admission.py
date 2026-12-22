@@ -328,7 +328,7 @@ def worker(monkeypatch):
     monkeypatch.setattr(estate_worker, "_write_prerequisites", lambda: {})
     monkeypatch.setattr(estate_worker, "_in_flight_execution_ids", lambda: [])
     monkeypatch.setattr(estate_router, "_codex_available", lambda: (False, "none"))
-    monkeypatch.setattr(estate_router, "experiment_priority_active", lambda: (False, "idle"))
+    monkeypatch.setattr(estate_worker, "experiment_priority_active", lambda: (False, "idle"))
     monkeypatch.setattr(estate_router, "current_host_id", lambda: "h")
     return estate_worker
 

@@ -574,7 +574,7 @@ def test_crash_recovery_refuses_then_recovers_after_reset(lab, worker_lane, monk
     assert lab[2].read_text().splitlines() == ["call", "call"]
 
 
-@pytest.mark.parametrize("kind", ["codex", "codex-readonly", "codex-write", "durable-write",
+@pytest.mark.parametrize("kind", ["codex", "codex-readonly", "codex-write", "lane-write",
                                  "routed-read", "routed-write", "shared-read", "shared-write"])
 def test_all_paid_launch_paths_refuse_exhaustion(lab, worker_lane, kind):
     record_outcome({"ok": False, "error": LIMIT})
@@ -587,8 +587,8 @@ def test_all_paid_launch_paths_refuse_exhaustion(lab, worker_lane, kind):
     elif kind == "codex-write":
         call("test-lab", "start", payload)
         result = finish(payload["execution_id"])["result"]
-    elif kind == "durable-write":
-        result = router.execute_codex_write_durable("change", repo_id="odysseus", host_id="test-lab")["result"]
+    elif kind == "lane-write":
+        result = router.execute_write_via_worker("change", repo_id="odysseus", host_id="test-lab")["result"]
     elif kind.startswith("routed-"):
         response = router.run_task({**TASK, "repo": "odysseus", "routing": {
             "allow_paid_escalation": True, "mode": "implementation" if kind.endswith("write") else "advisory"}})
