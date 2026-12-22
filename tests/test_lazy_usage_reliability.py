@@ -496,6 +496,51 @@ def test_unverified_write_keeps_its_debt_and_is_not_reimplemented_next_activatio
 
 
 
+@pytest.mark.parametrize("requires_review", [False, True])
+def test_a_write_that_changed_nothing_owes_no_evidence_and_waits_for_a_card_change(
+        db, queue, monkeypatch, requires_review):
+    """The writer stopped with a report and no commit. Its only commit id is the base it started from, which no test or
+    review of this task can ever cover, so a debt on it would hold the task for good."""
+    card = V3 if requires_review else {}
+    ref, worker = write_card(queue, monkeypatch, **card)
+    worker.finalize_outcome = {"outcome": "finalized", "committed": False, "adopted": False,
+                               "commit_sha": worker.head, "dirty_paths": [], "scope_violations": []}
+    first = activate(db)
+    execution_id, view = finish_write(db, worker, first)
+    assert view["checkpoint"]["stages"][ref]["verification"]["basis"] == "nothing_committed"
+    entry = view["checkpoint"]["ledger"][ref]
+    assert entry["outcome"] == "no_change" and entry["execution_id"] == execution_id and not entry.get("delivery_sha")
+    assert not [d for d in view["owed_reviews"] if d["task_ref"] == ref]
+    assert view["counters"]["no_delivery_turns"] == 1 and view["counters"]["repeated_failures"] == 0
+    rt.stop_run(db, first, "operator")
+    monkeypatch.setattr(estate_router, "execute_write_via_worker", no_dispatch)
+    view = rt.advance(db, activate(db))
+    assert view["checkpoint"]["skipped"][ref] == "stopped_without_change" and view["counters"]["paid_calls"] == 0
+    queue.add("odysseus", "w", **{**WRITE, **card, "title": "the blocker is resolved"})
+    assert assess(db, queue, ref)["ok"] is True
+
+
+def test_an_old_debt_on_a_write_that_changed_nothing_is_cleared_from_the_stored_record(db, queue, monkeypatch):
+    """Runs before `no_change` recorded such a write as `unverified` and opened debts on its base commit."""
+    ref, worker = write_card(queue, monkeypatch, **V3)
+    worker.finalize_outcome = {"outcome": "finalized", "committed": False, "adopted": False,
+                               "commit_sha": worker.head, "dirty_paths": [], "scope_violations": []}
+    first = activate(db)
+    execution_id, view = finish_write(db, worker, first)
+    rt.stop_run(db, first, "operator")
+    run = db.get(LazyUsageRun, first)
+    entry = {**run.checkpoint["ledger"][ref], "outcome": "unverified"}
+    old = [debt(ref, gate, execution_id=execution_id, commit_sha=worker.head, evidence_gap=True, author_provider="codex")
+           for gate in ("verification", "independent_review")]
+    run.checkpoint = {**run.checkpoint, "ledger": {**run.checkpoint["ledger"], ref: entry}, "owed_reviews": old}
+    db.commit()
+    monkeypatch.setattr(estate_router, "execute_write_via_worker", no_dispatch)
+    view = rt.advance(db, activate(db))
+    assert view["checkpoint"]["ledger"][ref]["outcome"] == "no_change"
+    assert not [d for d in view["owed_reviews"] if d["task_ref"] == ref]
+    assert view["checkpoint"]["skipped"][ref] == "stopped_without_change" and view["counters"]["paid_calls"] == 0
+
+
 def test_an_edited_card_with_an_unverified_write_is_still_not_reimplemented(db, queue, monkeypatch):
     ref, worker = write_card(queue, monkeypatch)
     first = activate(db)

@@ -420,6 +420,65 @@ def test_not_yet_dispatches_only_the_next_step(db, frontier, monkeypatch, pendin
     assert worker.verbs().count("start") == 1
 
 
+def _stop_followup_without_change(db, worker, run_id, ref):
+    """Run the card's NOT YET follow-up to a finalised stop that committed nothing; return its execution id."""
+    worker.finalize_outcome = {"outcome": "finalized", "committed": False, "adopted": False,
+                               "commit_sha": worker.head, "dirty_paths": [], "scope_violations": []}
+    view = rt.advance(db, run_id)
+    assert view["checkpoint"]["write_scope"]["allowed"] == ["src/nested/parser.py"]
+    execution_id = view["checkpoint"]["in_flight_execution_id"]
+    worker.set_state(execution_id, "succeeded", result=read_result(usage={"paid_calls": 1, "tool_calls": 1}))
+    lane._apply_view(execution_id, worker._view(execution_id))
+    rt.advance(db, run_id)
+    return execution_id
+
+
+def test_a_followup_that_changed_nothing_still_belongs_to_its_delivery(db, frontier, monkeypatch, pending_increment):
+    """After the card is edited, the next dispatch is the next step again, never the whole delivered card."""
+    add, records = frontier
+    ref = add(write=True, **pending_increment)["ref"]
+    worker = write_setup(db, monkeypatch)
+    run_id = activate(db)
+    record_pending_delivery(db, run_id, ref)
+    stopped = _stop_followup_without_change(db, worker, run_id, ref)
+    entry = db.get(LazyUsageRun, run_id).checkpoint["ledger"][ref]
+    assert entry["outcome"] == "no_change" and entry["stopped_execution_id"] == stopped != "first-delivery"
+    assert (entry["execution_id"], entry["delivery_sha"]) == ("first-delivery", "a" * 40)
+    view = rt.advance(db, run_id)
+    assert worker.verbs().count("start") == 1 and view["checkpoint"]["skipped"][ref]
+    records.clear()
+    add(write=True, **pending_increment, note="the missing input was supplied")
+    row = db.get(LazyUsageRun, run_id)
+    row.checkpoint = {**row.checkpoint, "recheck_at": (utcnow_naive() - timedelta(seconds=1)).isoformat()}
+    db.commit()
+    view = rt.advance(db, run_id)
+    assert view["checkpoint"]["task_ref"] == ref and worker.verbs().count("start") == 2
+    assert view["checkpoint"]["write_scope"]["allowed"] == ["src/nested/parser.py"]
+
+
+def test_an_old_stopped_followup_whose_delivery_binding_is_lost_stays_blocked(
+        db, frontier, monkeypatch, pending_increment):
+    add, records = frontier
+    ref = add(write=True, **pending_increment)["ref"]
+    worker = write_setup(db, monkeypatch)
+    run_id = activate(db)
+    record_pending_delivery(db, run_id, ref)
+    stopped = _stop_followup_without_change(db, worker, run_id, ref)
+    run = db.get(LazyUsageRun, run_id)
+    old = {**run.checkpoint["ledger"][ref], "outcome": "unverified", "execution_id": stopped}
+    old = {k: v for k, v in old.items() if k not in {"delivery_sha", "stopped_execution_id"}}
+    run.checkpoint = {**run.checkpoint, "ledger": {**run.checkpoint["ledger"], ref: old}, "attempted": {}}
+    rt._set_review_debts(run, [{"task_ref": ref, "execution_id": stopped, "commit_sha": "c" * 40,
+                                "gate": "verification", "evidence_gap": True}])
+    db.commit()
+    records.clear()
+    add(write=True, **pending_increment, note="edited")
+    view = rt.advance(db, run_id)
+    assert view["checkpoint"]["skipped"][ref] == "awaiting_verification"
+    assert view["checkpoint"]["ledger"][ref]["outcome"] == "unverified"
+    assert worker.verbs().count("start") == 1
+
+
 def test_a_delivered_gated_card_reopens_one_question_and_dispatches_only_the_approved_followup(
         db, frontier, monkeypatch, pending_increment, tmp_path):
     from src import owner_inbox, owner_inbox_runtime as inbox, owner_ledger

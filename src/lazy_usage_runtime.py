@@ -881,18 +881,32 @@ def _resolve_met_debts(run, task_ref, frontier):
         # A legacy entry was bound through its acceptance debt (finding S). Record that commit on the entry now,
         # because retiring the debt below removes the only other copy and dispatch must still see the binding.
         _checkpoint(run, ledger={**ledger, task_ref: {**ledger[task_ref], "delivery_sha": increment["commit_sha"]}})
+    # A run before `no_change` recorded a write that committed nothing as `unverified`, with debts on its base commit.
+    # The stored finalisation settles which case this is; nothing here is inferred from the card.
+    entry = (run.checkpoint.get("ledger") or {}).get(task_ref) or {}
+    stopped = entry.get("execution_id") if entry.get("outcome") == "unverified" else None
+    decision = meta.get("acceptance_decision") if meta else None
+    if stopped and isinstance(decision, dict) and decision.get("execution_id") not in (None, stopped):
+        stopped = None                    # it was a follow-up and its delivery's binding is already lost: stay blocked
+    if stopped and (_execution_finalization(run, stopped) or {}).get("committed") is not False:
+        stopped = None
+    if stopped:
+        _checkpoint(run, ledger={**run.checkpoint["ledger"], task_ref: {**entry, "outcome": "no_change"}})
 
     def decided(debt):
         return (increment is not None and debt.get("execution_id") == increment["execution_id"]
                 and debt.get("commit_sha") == increment["commit_sha"])
 
     verified_now = any(_task_key(d.get("task_ref") or "?:?") == key and _debt_gate(d) == "verification"
-                       and not decided(d) and _verification_recorded(meta, d.get("commit_sha"))
+                       and not decided(d) and not (stopped and d.get("execution_id") == stopped)
+                       and _verification_recorded(meta, d.get("commit_sha"))
                        and not _settled_after(run, key, d)
                        for d in owed)
     for debt in owed:
         if _task_key(debt.get("task_ref") or "?:?") == key:
             gate = _debt_gate(debt)
+            if stopped and debt.get("execution_id") == stopped and gate in {"verification", "independent_review"}:
+                continue
             if gate == "owner_acceptance" and (verified_now or
                                               (decided(debt) and debt.get("acceptance_after_verification") is True)):
                 continue                  # replaced by newer verification or retired by this delivery's decision
@@ -1063,6 +1077,9 @@ def _recent_blocker(run, ref, revision, kind=None):
     if outcome in {"advisory_complete", "protected_handoff", "attempted_legacy",
                    "delivered"} and age < ADVISORY_REUSE_SECONDS:
         return "result_reusable"
+    if outcome == "no_change":
+        # The same card would stop the same way again. Whoever resolves what stopped it records that on the card.
+        return "stopped_without_change"
     if outcome in {"failed", "scope_violation", "finalize_failed"} and age < FAILURE_RETRY_SECONDS:
         return "failure_backoff"
     if outcome == "quota_parked" and not retry_due and (
@@ -2772,6 +2789,8 @@ def _observe(db, run, child_id=None):
     passed = stg["verification"]["status"] == "pass" and stg["execution"]["status"] == "succeeded" and not parked
     fin_failed = finalization is not None and not finalization.get("finalized")
     scope_failed = stg["verification"].get("basis") == "scope_violation"
+    # The writer stopped with a report and no commit: there is nothing to verify, review or accept.
+    unchanged = stg["verification"].get("basis") == "nothing_committed"
     _reconcile_review_debts(run, task_ref, verified=passed, acceptance=acceptance)
     task_terminal = str(acceptance.get("status", "")).lower() in TASK_TERMINAL
     if not passed and not acceptance["delivered"] and not task_terminal:
@@ -2786,7 +2805,7 @@ def _observe(db, run, child_id=None):
             "commit_sha": (finalization or {}).get("commit_sha")}
     new_debts = []
     review_open = stg["review"]["status"] in {"required", "not_independent"}
-    if (ran_ok and wrote and not fin_failed and not scope_failed and not task_terminal
+    if (ran_ok and wrote and not fin_failed and not scope_failed and not unchanged and not task_terminal
             and not acceptance["delivered"] and stg["verification"]["status"] != "pass"):
         new_debts.append({**base, "gate": "verification", "evidence_gap": True,
                           "next_action": "deterministically verify the existing finalised execution; "
@@ -2843,6 +2862,8 @@ def _observe(db, run, child_id=None):
     elif passed:
         outcome = ("awaiting_approval" if kind == "reconnaissance" and cp.get("dispatch_approval_required")
                    else "delivered_pending_acceptance" if wrote else "advisory_complete")
+    elif unchanged:
+        outcome = "no_change"
     elif stg["execution"]["status"] == "succeeded":
         outcome = "unverified"
     elif (stopping or child and started == "not_started") and any(marker in " ".join(str(v or "") for v in (
@@ -2861,7 +2882,7 @@ def _observe(db, run, child_id=None):
         if outcome == "interrupted":
             pass
         elif outcome in {"advisory_complete", "delivered_pending_acceptance", "awaiting_approval", "unverified",
-                         "accepted_unproven"}:
+                         "no_change", "accepted_unproven"}:
             # Executed but not accepted: not a failure. It only spends a no-delivery turn.
             _no_delivery(run)
         else:
@@ -2873,8 +2894,17 @@ def _observe(db, run, child_id=None):
         commit_sha = finalization.get("commit_sha")
     if commit_sha and cp["repo_id"] in fix_rounds.REPOS:
         _request_merge_evaluation(run, "delivery:" + execution_id)
+    prior = (run.checkpoint.get("ledger") or {}).get(task_ref) or {}
     _ledger_put(run, task_ref, revision, kind, outcome, execution_id, delivery_sha=commit_sha,
                 author=base["author_provider"], context=cp)
+    if outcome == "no_change" and prior.get("delivery_sha"):
+        # A follow-up that stopped leaves the delivery it belongs to as the current one. Without that binding, the
+        # next card edit would dispatch the whole card again instead of its next step.
+        kept = {k: prior[k] for k in ("execution_id", "delivery_sha", "author_provider", "run_id", "fix_round")
+                if k in prior}
+        ledger = run.checkpoint["ledger"]
+        _checkpoint(run, ledger={**ledger, task_ref: {**ledger[task_ref], **kept,
+                                                      "stopped_execution_id": execution_id}})
     if item is not None and item.execution_id == execution_id:
         _update_wip_stage(item, execution, card)
     stages_map = dict(run.checkpoint.get("stages") or {})
