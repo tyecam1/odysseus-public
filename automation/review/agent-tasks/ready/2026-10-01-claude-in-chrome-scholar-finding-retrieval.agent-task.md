@@ -44,7 +44,6 @@ inputs:
   - AGENTS.md
   - docs/aoteru-model-host-routing-contract.md
   - automation/review/agent-tasks/blocked/2026-09-02-claude-chatgpt-project-browser-bridge.agent-task.md
-  - automation/review/agent-tasks/ready/2026-10-19-claude-brave-chatgpt-query-adapter.agent-task.md
   - tyecam1/obsidian-PhD:automation/config/google_scholar_policy.yaml
   - tyecam1/obsidian-PhD:.agents/skills/citation-management/references/google_scholar_search.md
   - tyecam1/obsidian-PhD:.agents/skills/zotero-kb/SKILL.md
@@ -73,7 +72,7 @@ notes: "This task narrows the stale Scholar gateway into high-value finding-targ
 **Goal in one line.** Attest the live Claude-in-Chrome surface and a compliant Scholar operating mode first, then implement the finding-targeted retrieval skill in bounded phases, stopping on any missing prerequisite.
 **Already done / do not redo:** nothing for this card — controller state says no part is implemented. The superseded August Scholar gateway task and the obsidian-PhD Scholar policy are inputs to reconcile, not authorities to keep or extend.
 **Steps:**
-0. Verify at HEAD: branch `claude/scholar-finding-retrieval-20261001` on `dev`, and that the named inputs exist (the 2026-09-02 browser-bridge task, the 2026-10-19 Brave/ChatGPT adapter card, `tyecam1/obsidian-PhD:automation/config/google_scholar_policy.yaml` and the two obsidian-PhD skill references). Missing input → stop and report; do not invent a policy source.
+0. Verify at HEAD: branch `claude/scholar-finding-retrieval-20261001` on `dev`, and that the named inputs exist (the 2026-09-02 browser-bridge task, `tyecam1/obsidian-PhD:automation/config/google_scholar_policy.yaml` and the two obsidian-PhD skill references). Missing input → stop and report; do not invent a policy source.
 1. Capability attestation on the laptop, human-supervised: confirm the official Claude-in-Chrome extension is actually installed, connected and usable from the real Claude worker surface (the two support.claude.com articles in inputs). Fetch current scholar.google.com robots.txt and help pages and record the permitted operating mode in result_path `automation/review/skills/2026-10-01-claude-in-chrome-scholar-finding-retrieval.md`. Stop condition: extension missing or no compliant mode → record the blocker and stop; no Playwright/Selenium fallback, no scraper.
 2. This card is `approval_required`: present the attested mode, the five-fresh-prompts-per-day quota policy and the account/prompt-injection risks to the owner, and stop until the live phase is approved.
 3. Migrate the shared Scholar quota/usage policy into Odysseus `config/` (single authority) and define the finding_request skill contract with only `purpose` and `target_finding` mandatory. Test: config schema and quota-accounting unit tests, zero live calls.
@@ -96,7 +95,7 @@ notes: "This task narrows the stale Scholar gateway into high-value finding-targ
 
 ## Companion browser provider
 
-ChatGPT query support is a separate high-priority ready task at `automation/review/agent-tasks/ready/2026-10-19-claude-brave-chatgpt-query-adapter.agent-task.md`. Implement both using the same Claude-in-Chrome/Brave browser connection and security-health checks. Keep Scholar query quota, search admission and evidence verification distinct from ChatGPT contextual model consultation. Neither provider may be called operational until independently attested.
+The ChatGPT website adapter was closed as superseded on 2026-12-22. Build no ChatGPT automation here.
 
 ## Goal
 

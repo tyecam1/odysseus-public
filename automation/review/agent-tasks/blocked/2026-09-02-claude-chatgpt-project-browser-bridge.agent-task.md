@@ -76,7 +76,7 @@ notes: "Use ChatGPT Projects as a bounded historical-context query surface, not 
 ---
 # Historical bridge specification
 
-**Superseded for execution by:** `automation/review/agent-tasks/ready/2026-10-19-claude-brave-chatgpt-query-adapter.agent-task.md` (2026-10-19, high priority, ready). Retain this blocked card as historical scope/provenance only. Do not independently dispatch or build its former transport. The live successor reuses the ready Scholar Labs Claude-in-Chrome/Brave browser path and incorporates current site-terms gates.
+**Superseded for execution by:** `automation/review/agent-tasks/done/2026-10-19-claude-brave-chatgpt-query-adapter.agent-task.md` (2026-10-19), which was itself closed as superseded on 2026-12-22. Retain this blocked card as historical scope/provenance only. Do not independently dispatch or build its former transport. The live successor reuses the ready Scholar Labs Claude-in-Chrome/Brave browser path and incorporates current site-terms gates.
 
 # Claude to ChatGPT Project browser bridge
 

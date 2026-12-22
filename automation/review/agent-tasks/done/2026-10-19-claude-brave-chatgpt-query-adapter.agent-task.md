@@ -7,10 +7,10 @@ status: "superseded"
 closed_at: "2026-12-22T23:30:00+00:00"
 closure_note: >-
   Closed without a build. The consumer terms of the website do not allow programs to extract answers or to get round usage
-  limits, which this card already suspected. On 2026-12-22 the operator chose a hand-over instead: the system prepares one
+  limits, as this card already says. On 2026-12-22 the operator chose a hand-over instead: the system prepares one
   question, the operator sends it and copies the answer back, and the answer is labelled as advice that arrived that way.
-  Nothing automates the website. The hand-over becomes one button on the private decisions page, a later step of
-  2026-12-22-ask-the-owner-only-for-named-reasons. Decided by claude-opus-5-6 under AGENTS.md, Decision authority.
+  Nothing automates the website. The hand-over from a phone is not built and still needs its own card or step. Decided by
+  claude-opus-5-6 under AGENTS.md, Decision authority.
 priority: high
 task_type: skill-engineering
 created_by: chatgpt
