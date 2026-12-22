@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from core.database import LazyUsageRun, RoutingDecision, utcnow_naive
+from core.database import LazyUsageRun, LazyUsageWorkItem, RoutingDecision, utcnow_naive
 from src import estate_router, lazy_usage_advisor as adv, lazy_usage_coordinator as coordinator, lazy_usage_runtime as rt
 from tests.test_lazy_usage_runtime import LAB, db, frontier, read_result  # noqa: F401  (fixtures)
 
@@ -280,6 +280,188 @@ def test_wip_denied_owner_does_not_preempt_idle_intake(db, paid, monkeypatch):
     db.commit()
     assert rt.advance(db, run_id)["checkpoint"]["next_action"] == "event_recheck"
     assert len(fake.calls) == 1
+
+
+def recheck(db, run_id):
+    row = row_of(db, run_id)
+    rt._checkpoint(row, recheck_at=(utcnow_naive() - timedelta(seconds=1)).isoformat())
+    db.commit()
+    return rt.advance(db, run_id)
+
+
+def idle_intake(db, add, monkeypatch, fake, *, cap=None, **budgets):
+    add("gated", blocked_by="zotero-snapshot")
+    monkeypatch.setattr(rt.development, "pr_inventory", lambda *args: ("tyecam1/odysseus", []))
+    monkeypatch.setattr(estate_router, "execute_claude", fake)
+    return rt.activate_run(db, "operator", ["odysseus"],
+                           {"advisor_checkpoints": 1, "max_paid_calls": 4, **budgets},
+                           **({"max_active_work_items_per_operator": cap} if cap else {}))["id"]
+
+
+def test_protected_wait_refusal_does_not_preempt_idle_intake(db, frontier, monkeypatch):
+    add, _ = frontier
+    # Feasible as read-only reconnaissance, so only selection's parked-wait rule refuses it.
+    owner = add("owner", owner_gate_class="credential", approval_required=True)
+    fake = Advisor()
+    monkeypatch.setattr(estate_router, "run_task", lambda *args: pytest.fail("a protected wait was dispatched"))
+    run_id = idle_intake(db, add, monkeypatch, fake, cap=2)
+    db.add(LazyUsageWorkItem(owner="operator", repo_id="odysseus", task_id="owner", revision="revision",
+                             task_ref=owner["ref"], state="parked", stage="execution"))
+    db.commit()
+
+    staged = rt.advance(db, run_id)
+    assert staged["checkpoint"]["skipped"][owner["ref"]] == "protected_wait"
+    assert staged["checkpoint"]["pause_reason"] == adv.INTAKE_REASON
+    rt.advance(db, run_id)
+    assert len(fake.calls) == 1
+
+
+def test_refusals_past_the_first_forty_do_not_preempt_idle_intake(db, frontier, monkeypatch):
+    add, _ = frontier
+    for index in range(41):
+        add(f"owner-{index:02}")
+    fake = Advisor()
+    monkeypatch.setattr(estate_router, "run_task", lambda *args: pytest.fail("work cap was bypassed"))
+    run_id = idle_intake(db, add, monkeypatch, fake, cap=1)
+    run = row_of(db, run_id)
+    assert rt._reserve_wip(db, run, {"ref": "odysseus:ready/awaiting-acceptance.md"},
+                           {"task_id": "awaiting-acceptance"}, "revision",
+                           rt.refresh_frontier(run.repo_scope))[1] is None
+    db.commit()
+
+    assert rt.advance(db, run_id)["checkpoint"]["pause_reason"] == adv.INTAKE_REASON
+    rt.advance(db, run_id)
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize("answer,boom", [(GOOD, True), ("invalid", False)], ids=["failed_send", "invalid_answer"])
+def test_one_checkpoint_keeps_a_failed_intake_retryable(db, frontier, monkeypatch, answer, boom):
+    add, _ = frontier
+    fake = Advisor(answer, boom=boom)
+    run_id = idle_intake(db, add, monkeypatch, fake, max_advisor_calls=2)
+    rt.advance(db, run_id)
+    failed = rt.advance(db, run_id)
+    assert failed["checkpoint"]["advisor"]["checkpoints"] == 0 and len(fake.calls) == 1
+
+    fake.answer, fake.boom = GOOD, False
+    assert recheck(db, run_id)["checkpoint"]["pause_reason"] == adv.INTAKE_REASON
+    reviewed = rt.advance(db, run_id)
+    assert len(fake.calls) == 2 and reviewed["counters"]["paid_calls"] == 2
+    state = reviewed["checkpoint"]["advisor"]
+    assert state["checkpoints"] == 1 and state["calls"] == 2 and state["development_intake_ids"]
+
+
+@pytest.mark.parametrize("budgets", [{"max_advisor_calls": 1}, {"max_paid_calls": 1, "max_advisor_calls": 2}],
+                         ids=["advisor_call_cap", "paid_call_cap"])
+def test_a_failed_intake_retry_stays_inside_the_call_caps(db, frontier, monkeypatch, budgets):
+    add, _ = frontier
+    fake = Advisor(boom=True)
+    run_id = idle_intake(db, add, monkeypatch, fake, **budgets)
+    rt.advance(db, run_id)
+    view = rt.advance(db, run_id)
+    if view["state"] == "paused":
+        view = recheck(db, run_id)
+        assert view["checkpoint"]["pause_reason"] != adv.INTAKE_REASON
+    assert len(fake.calls) == 1 and view["counters"]["paid_calls"] == 1
+
+
+@pytest.mark.parametrize("crash_in", ["parse_review", "persist"])
+def test_a_crash_after_the_answer_on_the_last_paid_call_ends_without_a_checkpoint(db, frontier, monkeypatch,
+                                                                                  crash_in):
+    class WorkerCrash(BaseException):
+        pass
+
+    def crash(*args, **kwargs):
+        raise WorkerCrash
+
+    add, _ = frontier
+    fake = Advisor({**GOOD, "refinements": [hint(kind="lane_hint", target="glm-flash")]})
+    run_id = idle_intake(db, add, monkeypatch, fake, max_paid_calls=1, advisor_checkpoints=2)
+    assert rt.advance(db, run_id)["checkpoint"]["pause_reason"] == adv.INTAKE_REASON
+    with monkeypatch.context() as patch:
+        patch.setattr(adv, crash_in, crash)
+        with pytest.raises(WorkerCrash):
+            rt.advance(db, run_id)
+    db.rollback()
+    row = row_of(db, run_id)
+    assert len(fake.calls) == 1 and row.counters["paid_calls"] == 1
+    rt._checkpoint(row, advisor={**adv.state(row), "attempted_at": "2000-01-01T00:00:00+00:00"})
+    db.commit()
+
+    recovered = rt.advance(db, run_id)
+    assert (recovered["state"], recovered["terminal_reason"]) == ("budget_exhausted", "max_paid_calls")
+    assert recovered["checkpoint"]["pause_reason"] != adv.CHECKPOINT_REASON
+    assert recovered["checkpoint"]["next_action"] != "advisor_review"
+    assert recovered["checkpoint"]["advisor"]["tranche_base"] == 0
+    assert not recovered["checkpoint"]["advisor"].get("development_intake_ids")
+    assert not recovered["checkpoint"].get("learnings") and adv.list_learnings(db, "operator") == []
+    assert rt.advance(db, run_id)["state"] == "budget_exhausted"
+    assert len(fake.calls) == 1
+
+
+def claude_cooling(provider, **kwargs):
+    return {"allowed": provider != "claude", "state": "rate_limited"}
+
+
+def test_a_cooling_provider_does_not_complete_a_run_with_undelivered_proposals(db, frontier, monkeypatch):
+    add, records = frontier
+    add("signal", development_signals=[{"kind": "documentation_drift", "count": 1, "evidence": "evidence.txt"}])
+    (rt.refresh_frontier(["odysseus"])["roots"]["odysseus"] / "evidence.txt").touch()
+    records.clear()
+    monkeypatch.setattr(rt.development, "pr_inventory", lambda *args: ("tyecam1/odysseus", []))
+    monkeypatch.setattr(estate_router, "execute_claude", Advisor())
+    monkeypatch.setattr(estate_router, "provider_allows_dispatch", claude_cooling)
+    run_id = start(db, advisor_checkpoints=1, max_paid_calls=4)
+
+    rt.advance(db, run_id)
+    view = rt.advance(db, run_id)
+    assert view["state"] == "paused" and view["counters"]["paid_calls"] == 0
+
+
+@pytest.mark.parametrize("cooled", ["before_selection", "before_the_call"])
+def test_a_cooling_provider_costs_no_paid_call_for_intake(db, frontier, monkeypatch, cooled):
+    add, _ = frontier
+    fake = Advisor()
+    run_id = idle_intake(db, add, monkeypatch, fake)
+    healthy = estate_router.provider_allows_dispatch
+    if cooled == "before_the_call":
+        assert rt.advance(db, run_id)["checkpoint"]["pause_reason"] == adv.INTAKE_REASON
+    monkeypatch.setattr(estate_router, "provider_allows_dispatch", claude_cooling)
+    if cooled == "before_selection":
+        assert rt.advance(db, run_id)["counters"]["paid_calls"] == 0
+
+    view = rt.advance(db, run_id)
+    assert view["state"] == "paused" and view["checkpoint"]["next_action"] != "advisor_review"
+    assert view["counters"]["paid_calls"] == 0 and fake.calls == []
+    assert view["checkpoint"]["advisor"]["calls"] == 0
+
+    monkeypatch.setattr(estate_router, "provider_allows_dispatch", healthy)
+    assert recheck(db, run_id)["checkpoint"]["pause_reason"] == adv.INTAKE_REASON
+    rt.advance(db, run_id)
+    assert len(fake.calls) == 1
+
+
+def test_a_long_cooldown_neither_ends_the_run_nor_loses_the_proposals(db, frontier, monkeypatch):
+    """Nothing is sent while the provider cools, so no recheck may cost the run a no-delivery turn."""
+    add, _ = frontier
+    fake = Advisor()
+    run_id = idle_intake(db, add, monkeypatch, fake)
+    healthy = estate_router.provider_allows_dispatch
+    monkeypatch.setattr(estate_router, "provider_allows_dispatch", claude_cooling)
+    view = rt.advance(db, run_id)
+    for _ in range(rt.CEILINGS["max_no_delivery_turns"] + 1):
+        if view["checkpoint"]["pause_reason"] == adv.INTAKE_REASON:
+            view = rt.advance(db, run_id)
+        assert view["state"] == "paused" and view["counters"]["paid_calls"] == 0
+        assert view["counters"].get("no_delivery_turns", 0) == 0
+        view = recheck(db, run_id)
+    monkeypatch.setattr(estate_router, "provider_allows_dispatch", healthy)
+    if view["checkpoint"]["pause_reason"] == adv.INTAKE_REASON:
+        view = rt.advance(db, run_id)
+    else:
+        assert recheck(db, run_id)["checkpoint"]["pause_reason"] == adv.INTAKE_REASON
+        view = rt.advance(db, run_id)
+    assert len(fake.calls) == 1 and view["counters"]["paid_calls"] == 1
 
 
 def test_intake_on_exhausted_frontier_completes_the_activation(db, frontier, monkeypatch):

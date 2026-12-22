@@ -2551,6 +2551,80 @@ def test_fix_round_hook_deduplicates_and_dispatches_from_reviewed_head(db, front
     assert row.status == "fix_dispatched" and rt.fix_rounds.record_data(row)["execution_id"] == dispatched[0]
 
 
+def test_an_unreadable_card_holds_generated_work_but_not_owner_work(db, frontier, monkeypatch):
+    add, _ = frontier
+    generated = add("generated", priority="critical", self_generated=True)
+    owner = add("owner", priority="low")
+    queue = rt.refresh_frontier(["odysseus"])["roots"]["odysseus"] / rt.portfolio.LAYOUT["odysseus"][0]
+    (queue / "ready" / "unreadable.md").write_text("Missing frontmatter\n")
+    monkeypatch.setattr(rt.development, "pr_inventory", lambda *args: ("tyecam1/odysseus", []))
+    dispatched = []
+
+    def run_task(task):
+        dispatched.append(task["objective"])
+        return read_result()
+
+    monkeypatch.setattr(estate_router, "_resolve_paid_provider", lambda *a, **k: {"provider": "codex"})
+    monkeypatch.setattr(estate_router, "run_task", run_task)
+    run_id = activate(db)
+    for _ in range(3):
+        view = rt.advance(db, run_id)
+        if view["state"] != "running":
+            break
+    assert len(dispatched) == 1 and owner["ref"] in dispatched[0]
+    assert view["checkpoint"]["skipped"][generated["ref"]] == "development_card_inventory_incomplete"
+
+
+@pytest.mark.parametrize("changed_since_approval", [False, True])
+def test_fix_round_of_an_approved_card_needs_the_approved_revision(db, frontier, monkeypatch, changed_since_approval):
+    """The merge evaluator parks every approval-gated parent before this step (pinned above). That park is stubbed
+    out here, and only here, to reach the fix-round path's own classification and the dispatch behind it."""
+    from src import owner_ledger
+
+    card, calls, _ = _residual_review(frontier, monkeypatch, approval_required=True)
+    evaluate = rt.merge_evaluator.evaluate
+
+    def without_approval_park(repo_id, pr, parent, *args, **kwargs):
+        return evaluate(repo_id, pr, {k: v for k, v in (parent or {}).items() if k != "approval_required"},
+                        *args, **kwargs)
+
+    monkeypatch.setattr(rt.merge_evaluator, "evaluate", without_approval_park)
+    head = "a" * 40
+    parent = card("sol-approved", head)
+    meta, body = rt._contract(rt.refresh_frontier(["odysseus"]), parent)
+    owner_ledger.record(db, owner="operator", kind="approval", task_ref=parent["ref"], task_id=meta["task_id"],
+                        scope_sha256=rt.approval_scope(meta), actor="owner", via="phone-reply",
+                        card_revision=rt.card_revision(meta, body), owner_gate_class=None)
+    if changed_since_approval:
+        path = (rt.refresh_frontier(["odysseus"])["roots"]["odysseus"]
+                / rt.portfolio.LAYOUT["odysseus"][0] / "ready" / (meta["task_id"] + ".md"))
+        path.write_text(path.read_text() + "Also do something the owner never saw.\n")
+    monkeypatch.setattr(rt, "_LEDGER_APPROVALS", frozenset())     # the sweep has to read the owner's ledger itself
+    run_id = activate(db)
+    rt._observe_merge_evaluation(db)
+    event, = db.get(LazyUsageRun, run_id).checkpoint["merge_ledger"]["activation"]["events"]
+    assert len(calls) == 1
+    if changed_since_approval:
+        assert (event["action"], event["reason"]) == ("PARK", "fix_parent_write_scope_unavailable")
+        assert not rt._fix_round_frontier(db, db.get(LazyUsageRun, run_id), rt.refresh_frontier(["odysseus"]))[
+            "fix_round_contracts"]
+        return
+    assert (event["action"], event["reason"]) == ("FIX", "residual_fix_required")
+    dispatched = []
+
+    def lease(repo_id, host_id, branch, *, session_id, base_ref):
+        return {"lease_id": "lease-test", "repo_id": repo_id, "host_id": host_id, "head_sha": base_ref}
+
+    def dispatch(objective, *, execution_id, **kwargs):
+        dispatched.append(objective)
+        return {"execution_id": execution_id}
+
+    monkeypatch.setattr(rt.park_lease_ops, "park_with_worktree", lease)
+    monkeypatch.setattr(rt.estate_router, "execute_write_via_worker", dispatch)
+    rt.advance(db, run_id)
+    assert len(dispatched) == 1 and event["judge_id"] in dispatched[0]
+
+
 def test_fix_round_limit_counts_distinct_dispatched_rounds_and_surfaces_on_phone(db, frontier, monkeypatch):
     from src import owner_inbox_runtime
 
