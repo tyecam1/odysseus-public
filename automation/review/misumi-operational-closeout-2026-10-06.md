@@ -128,16 +128,16 @@ Local encrypted backup and an isolated restore are proven. **Disaster recovery i
 | `odysseus.service` :7000 (user unit, since Jun 9, loopback only, `/home/agent/projects/odysseus`) with its own ChromaDB :8100 | intentionally retained | The older UI instance; not touched. Owner decision whether to retire. |
 | ChromaDB :8101 (`svc-aoteru-chroma-data`) | required | Current estate's vector store. |
 | `drm-remote-upkeep.service` (user unit, failed 06:17) | unknown owner; **not obsolete** | It fails closed: "committed allowlist not found: .../vault-remote-upkeep/automation/config/odysseus_actions.yaml". A working safety control reporting a missing file; repairing it needs the owner, not a disable. |
-| One unused lab service | safe to retire; sudo needed | See the private record named in section 5. Credential-bound. |
+| Unused network services | safe to retire; sudo needed | See the private record named in section 5. Credential-bound. |
 | 24 worktrees | 17 safe, 7 retain | **Safe to retire** (clean, merged or preserved on the remote, no active lease or session): `feat_misumi-durable-transcript-runtime`, `feat_misumi-permanent-retention`, `feat_postgres-stage6-migration`, `feat_stage8-home-worker`, `fix_ci-depreview`, `fix_ci-gitleaks`, `fix_ci-source-events`, `infra-aoteru-objective-file-transport`, `infra-aoteru-safe-git-finalisation`, `infra-aoteru-timeout-process-group`, `infra-isolated-worktree-lease`, `integration_multihost-stages1-7`, `fix_transcript-export-pagination`, `ci-baseline`, `preflight-lab`, `feat_multihost-stage1-3`, `plan-multihost-execution`. **Retain:** `acceptance-gate-durable-exec` (2 uncommitted), `fix_aoteru-delegation-acceptance` (1), `fix_aoteru-durable-execution-v2` (5), `fix_misumi-transcript-retro1` (1, never pushed), `docs_misumi-programme-trace-05` (3 uncommitted), `feat_claude-glm-candidate` (open draft #38), the main checkout. Removal (`git worktree remove`, no `--force`, with a manifest at `~/aoteru-backups/worktree-retire-20261006.txt`) was denied (section 0). |
 | Active park leases / sessions | none | `aoteru park-status`, `aoteru where`. |
-| sudo | password required except the three `odysseus-aoteru-lab.service` systemctl verbs | Credential-bound. |
+| sudo | password required; see the private record | Credential-bound. |
 
 The lab is current as an application; **the estate is not clean.**
 
 ## 9. Memory policy
 
-Policy v0.2 is ratified (misumi #66) and was not reopened. It was ratified by the agent under the standing closeout instruction; the user has not separately reviewed the text (recorded in the programme as the Opus review asked). The five named implementation gaps are unchanged and remain open: (1) deletion has had no live destructive end-to-end test; (2) no user-facing deletion, no hard delete for capsules/open loops/handoffs, no per-class export; (3) provenance incomplete; (4) backup invalidation and provider-side purge unproven (no off-site schedule exists); (5) "do not remember this" does not suppress everything. Nothing in this session closed one. `scripts/memory_policy_check.py` was not run.
+Policy v0.2 is ratified (misumi #66) and was not reopened. It was ratified by the agent under the standing closeout instruction; the user has not separately reviewed the text (recorded in the programme as the Opus review asked). The five named implementation gaps are unchanged and remain open: (1) deletion has had no live destructive end-to-end test; (2) no user-facing deletion, no hard delete for capsules/open loops/handoffs, no per-class export; (3) provenance incomplete; (4) backup invalidation and provider-side purge unproven; (5) "do not remember this" does not suppress everything. Nothing in this session closed one. `scripts/memory_policy_check.py` was not run.
 
 ## 10. Longitudinal evidence
 
