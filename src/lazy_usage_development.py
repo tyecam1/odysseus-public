@@ -508,7 +508,8 @@ def admit_candidates(candidates, inventory, warnings, pull_requests):
         parents[repo].add(parent)
     for card in inventory:
         if not card.error:
-            parents[card.repo].add(card.key)
+            # A parent that is no longer a card can still be named by its children.
+            parents[card.repo].update({card.key, _local_key(card.meta.get("parent_task"), card.repo)} - {""})
 
     @cache
     def origins(repo, kind):

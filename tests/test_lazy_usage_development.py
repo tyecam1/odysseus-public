@@ -257,6 +257,15 @@ def test_a_relinked_child_covers_only_the_blocker_it_handled(tmp_path, cites, li
     assert diagnosed(tmp_path) == ["dependency-two"]
 
 
+@pytest.mark.parametrize("listed", [["dependency-one", "dependency-two"], ["dependency-two", "dependency-one"]])
+def test_an_exact_id_resolves_when_its_parent_survives_only_as_a_link(tmp_path, listed):
+    card(tmp_path, "sibling", "done", parent_task="original")
+    card(tmp_path, "current", "blocked", blocked_by=listed)
+    card(tmp_path, "handled-child", "done", parent_task="current", development_kind="failure_diagnosis",
+         development_proposal_id=proposal_id("original", "failure_diagnosis", "dependency-one"))
+    assert diagnosed(tmp_path) == ["dependency-two"]
+
+
 def test_pr_inventory_reads_all_pages_and_fails_closed_on_bad_data(monkeypatch):
     def raw(number, labels):
         return {"number": number, "state": "open", "merged_at": None, "merge_commit_sha": None,

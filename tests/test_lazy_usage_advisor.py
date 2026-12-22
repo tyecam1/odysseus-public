@@ -441,6 +441,29 @@ def test_a_cooling_provider_costs_no_paid_call_for_intake(db, frontier, monkeypa
     assert len(fake.calls) == 1
 
 
+def test_a_long_cooldown_neither_ends_the_run_nor_loses_the_proposals(db, frontier, monkeypatch):
+    """Nothing is sent while the provider cools, so no recheck may cost the run a no-delivery turn."""
+    add, _ = frontier
+    fake = Advisor()
+    run_id = idle_intake(db, add, monkeypatch, fake)
+    healthy = estate_router.provider_allows_dispatch
+    monkeypatch.setattr(estate_router, "provider_allows_dispatch", claude_cooling)
+    view = rt.advance(db, run_id)
+    for _ in range(rt.CEILINGS["max_no_delivery_turns"] + 1):
+        if view["checkpoint"]["pause_reason"] == adv.INTAKE_REASON:
+            view = rt.advance(db, run_id)
+        assert view["state"] == "paused" and view["counters"]["paid_calls"] == 0
+        assert view["counters"].get("no_delivery_turns", 0) == 0
+        view = recheck(db, run_id)
+    monkeypatch.setattr(estate_router, "provider_allows_dispatch", healthy)
+    if view["checkpoint"]["pause_reason"] == adv.INTAKE_REASON:
+        view = rt.advance(db, run_id)
+    else:
+        assert recheck(db, run_id)["checkpoint"]["pause_reason"] == adv.INTAKE_REASON
+        view = rt.advance(db, run_id)
+    assert len(fake.calls) == 1 and view["counters"]["paid_calls"] == 1
+
+
 def test_intake_on_exhausted_frontier_completes_the_activation(db, frontier, monkeypatch):
     add, records = frontier
     evidence = "evidence.txt"

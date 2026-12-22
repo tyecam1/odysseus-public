@@ -3366,7 +3366,8 @@ def advance(db, run_id):
             # be alive when the answer comes. A turn that is about to stage advisor intake is charged, which bounds it.
             intake = bool(candidates) and advisor.can_review(run, intake=True)
             if not exhausted and not waiting_for_usage:
-                if intake:
+                # A cooling provider sends nothing, so that wait costs no turn either.
+                if intake and estate_router.provider_allows_dispatch("claude").get("allowed"):
                     _charge(run, no_delivery_turns=1)
                 reason = _budget_reason(run)
                 if reason:

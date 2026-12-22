@@ -73,3 +73,14 @@ The follow-up writer recorded 11 regression cases failing against the unmodified
 The follow-up writer ran all 11,421 collected cases in six disposable batches and reported 11,309 passed, 37 failed, 3 errors, 67 skipped and 5 expected failures. The writer also reported that all 40 failures and errors reproduced with the same statuses on the unmodified delivery commit in the sandbox; that comparison has not been independently checked. The overlapping single-process run was stopped after the batches covered the suite. The full-suite gate remains open.
 
 The authoritative preflight withheld the Sol route while the writer's launch outcome was pending. Standard GLM passed read-only preflight, then the routed call timed out without a verdict. The routing-decision write also failed against the sandbox's read-only authority database. Sol verification and Opus acceptance remain due after worker finalization. The owning task remains ready pending its full-suite, review, merge and applicable deployment evidence.
+
+## Third increment (2026-12-22)
+
+Written by the `/lazyUsage` Claude write lane in lab execution `a55fefb7-866b-45a9-af21-413e6c32f490`. That execution reached its 30-minute limit after its last edit, so it returned no report, no test results and no model attestation; the lane's configured class is Sonnet. The controller saved its seven files unchanged and then made the two corrections marked below after the Sol and Opus reviews of odysseus#449. The lab suite result for the merged head is recorded on the owning card.
+
+- An ID resolves to the one blocker it covered, as described above. Parents that survive only as another card's parent link now count as known (controller).
+- Checkpoint pre-emption receives every ref that selection refused, protected waits included, without the earlier limit of 40.
+- A failed or invalid send can be retried in the same activation with one advisor checkpoint, inside the paid-call and advisor-call caps. A crash after the provider answers on the last paid call stages no ordinary checkpoint, adopts no hint and renews no tranche.
+- A cooling provider costs no paid call, and waiting for it costs no no-delivery turn (controller).
+- An unreadable card holds generated work at dispatch while an eligible owner card still runs.
+- The fix-round path now classifies with the card revision and body. This has no effect in production yet: the merge evaluator parks every approval-gated parent before that point.
