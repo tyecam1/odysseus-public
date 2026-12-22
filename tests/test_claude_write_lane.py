@@ -1,5 +1,6 @@
 """The Claude write lane: its boundary, its launch and what it reports. No test starts the CLI."""
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -90,6 +91,7 @@ def test_the_launch_carries_the_whole_boundary(lane):
     assert options["cwd"] == tree and started == [4321]
     assert not {"DATABASE_URL", "AOTERU_TOKEN"} & set(options["env"])
     assert "secret" not in json.dumps(options["env"])
+    assert "ends after 30 minutes" in flags["--append-system-prompt"]      # the writer is told its limit
 
 
 def test_a_success_is_attested_and_meters_cache_reads_at_a_tenth(lane):
@@ -139,6 +141,61 @@ def test_a_timeout_kills_the_tree_and_blocks_nothing_later(lane):
     lane["timeout"] = True
     result = _write(lane, timeout=5)
     assert result["error_code"] == "timeout" and "cleanup_incomplete" not in result
+
+
+def _lay_sandbox_files(tree, shared):
+    """What the CLI's sandbox puts over absent protected paths, beside files that only look similar."""
+    ours = [tree / ".bashrc", tree / ".mcp.json", shared / "config.lock"]
+    for place in ours:
+        place.touch()
+        place.chmod(0o444)
+    kept = {tree / ".old": (b"", 0o444), tree / ".gitkeep": (b"", 0o644), tree / ".notes": (b"text", 0o444),
+            tree / "empty.txt": (b"", 0o444), shared / "index.lock": (b"", 0o444)}
+    for place, (data, mode) in kept.items():
+        place.write_bytes(data)
+        place.chmod(mode)
+    os.utime(tree / ".old", (1, 1))                       # it was there before this call
+    return ours, list(kept)
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_files_the_sandbox_leaves_are_removed_when_the_cli_has_ended(lane, timeout):
+    """A killed CLI left `config.lock` in the shared git directory on 2026-12-22; the next deployment stopped on it."""
+    lane["timeout"], laid = timeout, []
+    _write(lane, on_started=lambda pid: laid.extend(_lay_sandbox_files(lane["tree"], lane["main"] / ".git")))
+    ours, kept = laid
+    assert not any(place.exists() for place in ours) and all(place.exists() for place in kept)
+    subprocess.run(["git", "config", "branch.x.remote", "origin"], cwd=lane["main"], check=True)
+
+
+def test_the_sandbox_files_stay_while_the_cli_may_still_run(lane, monkeypatch):
+    lane["timeout"], laid = True, []
+    monkeypatch.setattr(estate_router, "_kill_process_tree", lambda *args: {"ok": False, "still_alive_pids": [7]})
+    result = _write(lane, on_started=lambda pid: laid.extend(_lay_sandbox_files(lane["tree"], lane["main"] / ".git")))
+    assert result["cleanup_incomplete"] is True and all(place.exists() for place in laid[0])
+
+
+def test_a_real_git_lock_is_never_removed(lane):
+    lock = lane["main"] / ".git" / "config.lock"
+    _write(lane, on_started=lambda pid: lock.touch(mode=0o644))
+    assert lock.exists()
+
+
+@pytest.mark.parametrize("quiescent", [True, False])
+def test_a_cancelled_claude_writer_leaves_no_sandbox_files(cfg, units, verified, monkeypatch, quiescent):  # noqa: F811
+    """A cancel kills the runner with the CLI, so the runner's own clean-up never runs."""
+    shared = cfg["repo"] / ".git"
+    shared.mkdir(exist_ok=True)
+    spool = _spool("E1")
+    estate_worker.decide_once(spool / "claim.json", {"kind": "start", "claimed_at": estate_worker._utcnow(),
+                                                     "request": _claude_payload(cfg)})
+    estate_worker.decide_once(spool / "run.json", {"decision": "execute", "unit": "aoteru-run-E1.service", "pid": 7,
+                                                   "at": "2026-12-22T00:00:00+00:00"})
+    ours, kept = _lay_sandbox_files(cfg["repo"], shared)
+    monkeypatch.setattr(estate_worker, "_unit_quiescent", lambda run: quiescent)
+    monkeypatch.setattr(estate_worker.estate_worker_procs, "kill_unit", lambda unit: {"ok": True})
+    _result("cancel", {"execution_id": "E1"})
+    assert [place.exists() for place in ours] == [not quiescent] * 3 and all(place.exists() for place in kept)
 
 
 @pytest.mark.parametrize("missing", ["bwrap", "socat"])

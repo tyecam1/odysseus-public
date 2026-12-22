@@ -1197,6 +1197,19 @@ def _verb_spool_release(payload: dict) -> dict:
     return {"released": True, "state": closure["state"], "already_released": not won}
 
 
+def _sweep_after_claude_write(request: dict, run: dict) -> None:
+    """A cancel kills the runner together with the CLI, so the runner's own clean-up of sandbox files never ran."""
+    if request.get("kind") != "claude-write":
+        return
+    try:
+        repo = worktree_ops._resolve_registered_repo_path(request["repo_id"])
+        if repo is not None:
+            estate_router._remove_sandbox_leftovers(Path(request["lease"]["worktree_path"]), Path(repo) / ".git",
+                                                    datetime.fromisoformat(run["at"]).timestamp())
+    except (KeyError, TypeError, ValueError, OSError):
+        return
+
+
 def _verb_cancel(payload: dict) -> dict:
     execution_id = payload.get("execution_id")
     if set(payload) != {"execution_id"}:
@@ -1213,6 +1226,8 @@ def _verb_cancel(payload: dict) -> dict:
         return {"killed": True, "still_alive_pids": []}
     outcome = estate_worker_procs.kill_unit(run.get("unit"))
     quiescent = _unit_quiescent(run)
+    if quiescent is True:
+        _sweep_after_claude_write(claim.get("request") or {}, run)
     telemetry = _json_read(files["state"])
     if telemetry.get("state") not in _TERMINAL_STATES:
         _json_write(files["result"], {"ok": False, "error": "execution cancelled"})

@@ -57,6 +57,11 @@ A scratch linked worktree and a script that tried each escape:
 ## Known limits
 
 - Commands can read system files outside the hidden directories, and git history.
+- While a command runs, the sandbox lays an empty read-only file over each absent protected path, `config.lock` in the
+  shared git directory included, so nothing else can change that repository's git configuration for that time. The first
+  real write (2026-12-22) reached its 30-minute limit during a full test run and was killed; the files it left stopped
+  its recovery and the next deployment. They are now removed when the CLI has ended or its unit was cancelled, and the
+  writer is told its time limit and not to run the whole suite.
 - A command can create a repository inside the worktree. That is what the finaliser's clean-up is for.
 - A write that hits the usage limit part-way leaves a dirty worktree and the existing recovery debt, as a Codex one does.
 - A writer does not start in a worktree that already contains another git repository, an initialised submodule included,
