@@ -795,7 +795,7 @@ def test_worker_health_reports_glm_launcher_readiness(tmp_path, monkeypatch, fla
                         lambda variant: launcher if flash_ready else tmp_path / "missing-flash")
     monkeypatch.setattr(estate_worker, "_ollama_inventory", lambda: (False, [], "offline"))
     monkeypatch.setattr(estate_worker.estate_router, "_codex_available", lambda: (False, "absent"))
-    monkeypatch.setattr(estate_worker.estate_router, "experiment_priority_active", lambda: (False, "idle"))
+    monkeypatch.setattr(estate_worker, "experiment_priority_active", lambda: (False, "idle"))
     monkeypatch.setattr(estate_worker.estate_router, "host_gpu_admission_config", lambda host: None)
     monkeypatch.setattr(estate_worker, "_in_flight_execution_ids", lambda: [])
     monkeypatch.setattr(estate_worker, "_write_prerequisites", lambda: {})

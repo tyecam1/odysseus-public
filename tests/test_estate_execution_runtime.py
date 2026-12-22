@@ -119,20 +119,6 @@ def _insert_decision(decision_id):
         ))
 
 
-def _fresh_authority(tmp_path, monkeypatch, *, lease_id="lease-1", branch="feat/x"):
-    monkeypatch.setattr(
-        estate_router, "_codex_write_authority",
-        lambda repo_id, host_id: {"ok": True, "cwd": str(tmp_path), "lease_id": lease_id},
-    )
-    monkeypatch.setattr(
-        estate_router, "active_lease_for_repo",
-        lambda repo_id, host_id: {
-            "lease_id": lease_id, "worktree_path": str(tmp_path),
-            "branch": branch, "allowed_write_scope": "repo",
-        },
-    )
-
-
 def _patch_os_kill_for_fake_popen(monkeypatch, fake_popen):
     """Reconciliation calls the real os.kill(pid, 0) to check whether a
     recorded worker_pid still exists. A fake test pid never does, so
@@ -165,20 +151,16 @@ def _patch_os_kill_for_fake_popen(monkeypatch, fake_popen):
 # ---------------------------------------------------------------------
 
 
-def test_authority_denial_creates_no_execution_row(runtime_db, monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        estate_router, "_codex_write_authority",
-        lambda repo_id, host_id: {
-            "ok": False,
-            "error": f"refusing implementation mode in live registered checkout for {repo_id!r}",
-        },
-    )
-    result = estate_router.execute_codex_write_durable(
+def test_authority_denial_creates_no_execution_row(runtime_db):
+    result = estate_router.execute_write_via_worker(
         "implement it", repo_id="test-repo", host_id="test-lab",
     )
     assert result["ok"] is False
     assert result["authority_denied"] is True
+    assert result["error_code"] == "write_lease_missing"
     assert "execution_id" not in result
+    with get_db_session() as db:
+        assert db.query(EstateExecution).count() == 0
 
 
 
@@ -197,7 +179,6 @@ def test_no_permanent_phantom_running_after_process_death(runtime_db, monkeypatc
     from datetime import timedelta
     from core.database import SessionLocal, utcnow_naive
 
-    _fresh_authority(tmp_path, monkeypatch)
     db = SessionLocal()
     try:
         # A pid essentially guaranteed not to exist. Backdated well past
@@ -484,7 +465,6 @@ with router._spawn_advisory_backend([sys.executable, '-c', sys.argv[1], *sys.arg
 def test_completed_execution_survives_reconciliation_sweep(runtime_db, monkeypatch, tmp_path):
     from core.database import SessionLocal
 
-    _fresh_authority(tmp_path, monkeypatch)
     db = SessionLocal()
     try:
         db.add(EstateExecution(
@@ -549,9 +529,8 @@ def test_reconciliation_never_relaunches_a_paid_executor(runtime_db, monkeypatch
 # ---------------------------------------------------------------------
 
 
-# Gate round 7 (finding 1): the legacy in-process durable lane is closed and
-# delegates to the Stage 6 worker lane. Its lane-mechanics tests were
-# replaced by the Stage 6 equivalents: submission/observation (U13, U18, I4),
+# Stage 9 removed the legacy in-process durable lane. Its lane-mechanics tests
+# are covered by the Stage 6 worker-path equivalents: submission/observation (U13, U18, I4),
 # admission reuse (U16), lifecycle (U19-U22, I5), cwd = verified worktree
 # (U13 start payload), authority denial with no row (U14/U15), unresolved
 # blocking (U21/U34/U37/U38). What remains here: the codex process-group
@@ -591,15 +570,3 @@ def test_codex_process_group_is_killed_on_timeout(runtime_db, monkeypatch, tmp_p
     )
     assert kill_calls == [fake_popen.instances[0].pid] == started
     assert result["ok"] is False and "timed out" in result["error"]
-
-
-def test_legacy_durable_lane_only_delegates_to_the_worker_lane(runtime_db, monkeypatch):
-    """No in-process workspace-write remains: the legacy name forwards to
-    execute_write_via_worker (which re-validates the lease in-transaction)."""
-    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("no in-process codex"))
-    seen = {}
-    monkeypatch.setattr(estate_router, "execute_write_via_worker",
-                        lambda objective, **kw: seen.update(objective=objective, **kw) or {"ok": False})
-    estate_router.execute_codex_write_durable("x", repo_id="r", host_id="h", decision_id="d")
-    assert seen == {"objective": "x", "repo_id": "r", "host_id": "h", "decision_id": "d",
-                    "wait_timeout": 30.0, "timeout": 1800.0}

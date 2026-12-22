@@ -42,9 +42,9 @@ def test_scenario_a_substantial_code_recommends_live_codex(monkeypatch):
     _patch_codex_health(monkeypatch, True, "/bin/codex")
     monkeypatch.setattr(preflight.estate_router, "current_host_id", lambda: "test-lab")
     monkeypatch.setattr(
-        preflight.estate_router,
-        "_codex_write_authority",
-        lambda repo_id, host_id: {"ok": True, "lease_id": "lease-1", "cwd": "/tmp/worktree"},
+        preflight,
+        "_write_authority",
+        lambda repo_id, host_id: {"ok": True, "lease_id": "lease-1"},
     )
     monkeypatch.setattr(
         preflight.estate_router, "resolve_route",
@@ -150,8 +150,8 @@ def test_codex_write_preflight_rejects_missing_existing_lease(monkeypatch):
     _patch_codex_health(monkeypatch, True, "/bin/codex")
     monkeypatch.setattr(preflight.estate_router, "current_host_id", lambda: "test-lab")
     monkeypatch.setattr(
-        preflight.estate_router,
-        "_codex_write_authority",
+        preflight,
+        "_write_authority",
         lambda repo_id, host_id: {
             "ok": False,
             "error": f"implementation mode requires an active non-stale lease for {repo_id!r} held by {host_id!r}",
@@ -179,12 +179,11 @@ def test_codex_write_preflight_uses_authority_result_when_ready(monkeypatch):
     monkeypatch.setattr(preflight.estate_router, "eligible_hosts", lambda repo_id=None: _hosts())
     _patch_codex_health(monkeypatch, True, "/bin/codex")
     monkeypatch.setattr(preflight.estate_router, "current_host_id", lambda: "test-lab")
-    monkeypatch.setattr(preflight.estate_router, "active_lease_for_repo", lambda repo_id, host_id: (_ for _ in ()).throw(AssertionError("preflight must not reimplement write authority via active_lease_for_repo")))
     calls = []
     monkeypatch.setattr(
-        preflight.estate_router,
-        "_codex_write_authority",
-        lambda repo_id, host_id: calls.append((repo_id, host_id)) or {"ok": True, "lease_id": "lease-iso", "cwd": "/tmp/isolated"},
+        preflight,
+        "_write_authority",
+        lambda repo_id, host_id: calls.append((repo_id, host_id)) or {"ok": True, "lease_id": "lease-iso"},
     )
     monkeypatch.setattr(preflight.estate_router, "_resolve_paid_provider", lambda alias: {"provider": "codex"})
     monkeypatch.setattr(
@@ -220,10 +219,9 @@ def test_codex_write_preflight_surfaces_authority_denial_reason(monkeypatch, aut
     monkeypatch.setattr(preflight.estate_router, "eligible_hosts", lambda repo_id=None: _hosts())
     _patch_codex_health(monkeypatch, True, "/bin/codex")
     monkeypatch.setattr(preflight.estate_router, "current_host_id", lambda: "test-lab")
-    monkeypatch.setattr(preflight.estate_router, "active_lease_for_repo", lambda repo_id, host_id: (_ for _ in ()).throw(AssertionError("preflight must not use active_lease_for_repo directly")))
     monkeypatch.setattr(
-        preflight.estate_router,
-        "_codex_write_authority",
+        preflight,
+        "_write_authority",
         lambda repo_id, host_id: {"ok": False, "error": authority_error},
     )
     monkeypatch.setattr(preflight.estate_router, "_resolve_paid_provider", lambda alias: {"provider": "codex"})
@@ -248,6 +246,53 @@ def test_codex_write_preflight_surfaces_authority_denial_reason(monkeypatch, aut
         "reason": authority_error,
     }
     assert unit["reason"] == authority_error
+
+
+_LEASE = {
+    "lease_id": "lease-1", "allowed_write_scope": "repo",
+    "branch": "feature/demo", "worktree_path": "/w",
+}
+
+
+def _patch_authority_inputs(monkeypatch, *, repo_path="/repo", lease=_LEASE, live=False, verified=True):
+    """Fake only what `_write_authority` reads; the gate itself runs for real."""
+    import src.park_lease_ops as park_lease_ops
+    monkeypatch.setattr(preflight.estate_router, "resolve_repo_path", lambda repo_id: repo_path)
+    monkeypatch.setattr(park_lease_ops, "active_lease_for_repo", lambda repo_id, host_id: lease)
+    monkeypatch.setattr(preflight.worktree_ops, "is_live_checkout_path", lambda repo_id, path: live)
+    monkeypatch.setattr(
+        preflight.worktree_ops, "verify_worktree",
+        lambda repo_id, path, branch: {"ok": True, "path": path} if verified
+        else {"ok": False, "reason": "branch mismatch"},
+    )
+
+
+# A missing, stale or non-authoritative lease all reach the gate as `None`.
+@pytest.mark.parametrize(("inputs", "expected"), [
+    ({"repo_path": None}, "cannot resolve registered repo"),
+    ({"lease": None}, "requires an authoritative active lease"),
+    ({"lease": {**_LEASE, "allowed_write_scope": "none"}}, "does not grant repo write scope"),
+    ({"lease": {**_LEASE, "branch": None}}, "lacks an enforced branch or bound worktree"),
+    ({"lease": {**_LEASE, "worktree_path": None}}, "lacks an enforced branch or bound worktree"),
+    ({"live": True}, "live registered checkout"),
+    ({"verified": False}, "failed verification: branch mismatch"),
+])
+def test_write_authority_refuses_every_legacy_case(monkeypatch, inputs, expected):
+    _patch_authority_inputs(monkeypatch, **inputs)
+
+    result = preflight._write_authority("odysseus", "test-lab")
+
+    assert result["ok"] is False
+    assert expected in result["error"]
+
+
+def test_write_authority_accepts_a_verified_leased_worktree(monkeypatch):
+    _patch_authority_inputs(monkeypatch)
+
+    result = preflight._write_authority("odysseus", "test-lab")
+
+    assert result["ok"] is True
+    assert result["lease_id"] == "lease-1"
 
 
 def test_read_only_code_review_with_repo_does_not_require_write_lease(monkeypatch):

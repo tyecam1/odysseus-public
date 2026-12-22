@@ -369,7 +369,7 @@ def test_joined_u25_persisted_decisions_across_u1_to_u11(estate, monkeypatch, sc
     monkeypatch.setattr(estate_worker, "_ollama_inventory", lambda: (
         True, [{"name": m, "digest": "d"} for m in models[host_of[socket.gethostname()]]], None))
     monkeypatch.setattr(estate_worker.estate_router, "_codex_available", lambda: (True, "x"))
-    monkeypatch.setattr(estate_worker.estate_router, "experiment_priority_active", lambda: (False, "idle"))
+    monkeypatch.setattr(estate_worker, "experiment_priority_active", lambda: (False, "idle"))
     monkeypatch.setattr(estate_worker, "_probe_repo", lambda repo_id: {
         "resolved": (repo_resolves or {}).get(host_of[socket.gethostname()], True),
         "path": "/p", "head_sha": "h", "branch": "b", "clean": True})

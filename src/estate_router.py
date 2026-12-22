@@ -49,8 +49,6 @@ from src.subscription_model_policy import (
     SubscriptionModelError, resolve_latest_codex_model, subscription_effort,
 )
 from src.runtime_paths import get_app_root
-from src.park_lease_ops import active_lease_for_repo
-from src import worktree_ops
 from src import sol_packet_compiler as _packets
 from src import estate_worker_procs as _estate_worker_procs
 from src.estate_worker_procs import (
@@ -386,16 +384,11 @@ def _load_yaml(name: str) -> dict:
 def host_static_state(host: dict) -> dict:
     """Return the governed, non-live worker state for one host.
 
-    `verified` is a compatibility input through Stage 8 only. It represents
-    identity, never worker enablement, and a host with neither identity key
-    fails closed.
+    A host without `identity_verified` fails closed.
     """
     worker = host.get("worker") or {}
-    identity_verified = host.get("identity_verified")
-    if identity_verified is None and "identity_verified" not in host:
-        identity_verified = host.get("verified", False)
     return {
-        "identity_verified": bool(identity_verified),
+        "identity_verified": bool(host.get("identity_verified")),
         "worker_enabled": bool(worker.get("enabled")),
         "transport": worker.get("transport"),
         "qualified_executors": worker.get("qualified_executors") or [],
@@ -409,8 +402,7 @@ def host_reachable(host: dict, live_hostname: str) -> tuple[bool, str]:
     routing contract forbids.
 
     Identity confirmation and worker qualification are independent hard
-    gates checked before live reachability. Legacy `verified` is accepted as
-    identity evidence only; it never enables a worker.
+    gates checked before live reachability.
 
     Stage 5: this is now only the *static* half of reachability — no TCP
     probe. Live liveness comes from `eligible_hosts()` actually calling
@@ -687,75 +679,6 @@ def active_logical_sessions() -> dict:
 _OLLAMA_BASE = "http://127.0.0.1:11434"
 
 
-def _ollama_model_live(model: str, timeout: float = 3.0) -> tuple[bool, str]:
-    """Bounded live check against the local Ollama registry (P9 fault
-    test: "model/runtime failure"). A static `binding` in
-    config/models.yaml is evidence the model was benchmarked once, not
-    evidence it is loadable right now — Ollama could be stopped, or the
-    model could have been removed since. Only applies to local/Ollama-
-    style bindings; a future paid-provider binding would need its own
-    liveness check rather than reusing this one blindly."""
-    import httpx
-    try:
-        resp = httpx.get(f"{_OLLAMA_BASE}/api/tags", timeout=timeout)
-        resp.raise_for_status()
-    except (httpx.HTTPError, OSError) as e:
-        return False, f"Ollama unreachable at {_OLLAMA_BASE}: {e}"
-    names = {m.get("name") for m in resp.json().get("models", [])}
-    if model in names:
-        return True, "live"
-    return False, f"configured as {model!r} in config/models.yaml but not currently listed by Ollama"
-
-
-_EXPERIMENT_RESERVATION_PATH = Path.home() / ".aoteru" / "experiment_reservation.json"
-
-
-def experiment_priority_active() -> tuple[bool, str]:
-    """P12.4: robotics experiments outrank background Aoteru model use
-    (boundary 5). Two independent signals, either is sufficient — an
-    explicit host-local reservation file the operator/experiment tooling
-    sets (`~/.aoteru/experiment_reservation.json`, never committed, same
-    host-local convention as `~/.aoteru/config.local.json`), or live
-    measured evidence: a non-Ollama process already holding significant
-    GPU memory on this shared RTX 3080. Prefers this simple signal pair
-    over a scheduler redesign — no existing host-load/reservation
-    mechanism was found in a targeted search of src/ and core/ before
-    this was added."""
-    if _EXPERIMENT_RESERVATION_PATH.exists():
-        try:
-            import json
-            data = json.loads(_EXPERIMENT_RESERVATION_PATH.read_text())
-        except Exception:
-            data = {}
-        if data.get("active"):
-            return True, data.get("reason") or "experiment_reservation.json: active"
-
-    import subprocess
-    try:
-        proc = subprocess.run(
-            ["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory",
-             "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=5,
-        )
-    except Exception:
-        return False, "no reservation; nvidia-smi unavailable for live GPU load check"
-    if proc.returncode == 0:
-        for line in proc.stdout.strip().splitlines():
-            parts = [p.strip() for p in line.split(",")]
-            if len(parts) < 3:
-                continue
-            pid, name, mem = parts[0], parts[1], parts[2]
-            if "ollama" in name.lower():
-                continue
-            try:
-                mem_mib = float(mem)
-            except ValueError:
-                continue
-            if mem_mib >= 500:
-                return True, f"live GPU load: non-ollama process {name!r} (pid {pid}) using {mem_mib:.0f}MiB"
-    return False, "no reservation; no significant non-ollama GPU load"
-
-
 def host_gpu_admission_config(host_id: Optional[str]) -> Optional[dict]:
     """``worker.gpu_admission`` for ``host_id`` in config/estate.yaml, or None when the host has none
     (a host without the block is never subject to GPU admission; see src/gpu_admission.py)."""
@@ -786,20 +709,18 @@ def gpu_admission_for_host(host_id: str) -> dict:
     )
 
 
-def resolve_alias(alias: str, host_id: Optional[str] = None) -> dict:
+def resolve_alias(alias: str, host_id: Optional[str]) -> dict:
     """WHAT half: resolve a capability alias to a concrete model from
     config/models.yaml's evidence-backed bindings. Never a hardcoded brand
     in this function — an unbound alias fails truthfully rather than
     guessing a model.
 
-    `host_id=None` keeps the pre-Stage-5 legacy behaviour (liveness
-    checked against this backend's own Ollama via `_ollama_model_live`) —
-    used only by callers not yet migrated to per-host resolution
-    (Stage 9 removes this mode once none remain). `host_id` given: a bound
-    alias is checked live against *that host's* worker inventory instead —
+    A bound alias is checked live against *`host_id`'s* worker inventory —
     a config binding is not proof the model is actually loadable on the
     host a route actually selected, and lab's own Ollama liveness says
     nothing true about a different host (D5 in the implementation plan).
+    `host_id` is required. `None` (this host is not registered) is
+    qualified nowhere, so it resolves False.
 
     P12.4: an alias tagged `gpu_priority: yield_to_experiment` in
     config/models.yaml fails truthfully (not silently) while an
@@ -810,49 +731,23 @@ def resolve_alias(alias: str, host_id: Optional[str] = None) -> dict:
     entry = next((c for c in models.get("capabilities", []) if c["alias"] == alias), None)
     if entry is None:
         return {"alias": alias, "resolved": False, "reason": f"unknown alias {alias!r}"}
-    binding = entry.get("binding")
-    if host_id is not None:
-        # Stage 7: qualification is checked FIRST (so an unqualified host
-        # always reports "not qualified on"), then the EFFECTIVE binding --
-        # the per-host override, else the default -- before the unbound
-        # check, so a host override can qualify a null-default alias.
-        host_entry = (entry.get("qualified_hosts") or {}).get(host_id)
-        if not isinstance(host_entry, dict) or not str(host_entry.get("evidence") or "").strip():
-            return {"alias": alias, "resolved": False, "reason": f"alias {alias} not qualified on {host_id}"}
-        if host_entry.get("binding"):
-            binding = host_entry["binding"]
+    # Stage 7: per-host qualification is checked FIRST (so an unqualified
+    # host always reports "not qualified on"). A host absent from
+    # qualified_hosts (or no qualified_hosts at all) is qualified nowhere --
+    # fail closed, even if the model happens to be present in that host's
+    # inventory. Qualification IS host evidence: a host entry without its own
+    # non-empty evidence qualifies nothing (Stage 7 finding 1).
+    host_entry = (entry.get("qualified_hosts") or {}).get(host_id)
+    if not isinstance(host_entry, dict) or not str(host_entry.get("evidence") or "").strip():
+        return {"alias": alias, "resolved": False, "reason": f"alias {alias} not qualified on {host_id}"}
+    # Then the EFFECTIVE binding -- the per-host override, else the default --
+    # before the unbound check, so a host override can qualify a null-default alias.
+    binding = host_entry.get("binding") or entry.get("binding")
     if binding is None:
         return {
             "alias": alias, "resolved": False,
             "reason": "no evidence-backed binding yet — see config/models.yaml",
         }
-
-    if host_id is None:
-        if entry.get("gpu_priority") == "yield_to_experiment":
-            active, reason = experiment_priority_active()
-            if active:
-                return {
-                    "alias": alias, "resolved": False, "concrete_model": binding,
-                    "reason": f"withheld — experiment priority active ({reason})",
-                }
-        live, live_reason = _ollama_model_live(binding)
-        if not live:
-            return {
-                "alias": alias, "resolved": False, "concrete_model": binding,
-                "reason": f"bound but not currently live: {live_reason}",
-            }
-        return {"alias": alias, "resolved": True, "concrete_model": binding, "evidence": entry.get("evidence")}
-
-    # Stage 7: per-host qualification. A host absent from qualified_hosts
-    # (or no qualified_hosts at all) is qualified nowhere -- fail closed,
-    # even if the model happens to be present in that host's inventory.
-    qualified = entry.get("qualified_hosts") or {}
-    host_entry = qualified.get(host_id)
-    if not isinstance(host_entry, dict) or not str(host_entry.get("evidence") or "").strip():
-        # Stage 7: qualification IS host evidence -- a host entry without
-        # its own non-empty evidence qualifies nothing (Stage 7 finding 1).
-        return {"alias": alias, "resolved": False, "reason": f"alias {alias} not qualified on {host_id}"}
-    binding = host_entry.get("binding") or binding
 
     from src.estate_worker_client import WorkerTransportError, worker_health, worker_inventory
     try:
@@ -1771,7 +1666,7 @@ def execute_codex(objective: str, *, timeout: float = 180.0, cwd: Optional[str] 
     This remains the default escalation contract: bounded, ephemeral, and
     `--sandbox read-only`, so existing callers receive advisory output and
     cannot mutate a repo. It does not rely on a ParkLease; implementation
-    authority is isolated in `execute_codex_write`.
+    authority belongs to the leased worker lane (`estate_write_lane`).
     """
     return _execute_codex_with_sandbox(
         objective, sandbox="read-only", provider="codex", timeout=timeout, cwd=cwd,
@@ -2405,54 +2300,6 @@ def _execute_claude_write(objective: str, *, cwd: str, timeout: float = 1800.0,
             _record_provider_outcome(result, health["outcome_id"])
 
 
-def _codex_write_authority(repo_id: str, host_id: str) -> dict:
-    """Resolve the repo and prove its existing lease without acquiring one."""
-    if resolve_repo_path(repo_id) is None:
-        return {"ok": False, "error": f"implementation mode cannot resolve registered repo {repo_id!r} on this host"}
-    lease = active_lease_for_repo(repo_id, host_id)
-    if lease is None:
-        return {
-            "ok": False,
-            "error": f"implementation mode requires an active non-stale lease for {repo_id!r} held by {host_id!r}",
-        }
-    if lease.get("allowed_write_scope") != "repo":
-        return {"ok": False, "error": f"active lease for {repo_id!r} does not grant repo write scope"}
-    branch = lease.get("branch")
-    if not branch:
-        return {"ok": False, "error": f"active lease for {repo_id!r} is missing an enforced branch"}
-    lease_path = lease.get("worktree_path")
-    if not lease_path:
-        return {"ok": False, "error": f"active lease for {repo_id!r} has no worktree_path"}
-    if worktree_ops.is_live_checkout_path(repo_id, lease_path):
-        return {"ok": False, "error": f"refusing implementation mode in live registered checkout for {repo_id!r}"}
-    verification = worktree_ops.verify_worktree(repo_id, lease_path, branch)
-    if not verification["ok"]:
-        return {
-            "ok": False,
-            "error": f"active lease worktree for {repo_id!r} failed verification: {verification['reason']}",
-        }
-    return {"ok": True, "cwd": verification["path"], "lease_id": lease["lease_id"]}
-
-
-def execute_codex_write(objective: str, *, repo_id: str, host_id: str,
-                        timeout: float = 180.0) -> dict:
-    """Run Codex workspace-write inside a previously validated lease.
-
-    This function independently proves the active lease and resolved
-    worktree so direct Python callers cannot bypass `run_task`'s gate. It
-    deliberately cannot acquire or broaden write authority.
-    """
-    # Stage 6 (gate round 6 finding 2): the direct, untracked in-process
-    # write lane is closed. A workspace-write run must go through
-    # execute_write_via_worker -- an EstateExecution row, a decide_once run
-    # decision and a tracked runner unit. Removed entirely in Stage 9; the
-    # signature stays for callers that introspect the timeout bound.
-    return {
-        "ok": False, "provider": "codex-write", "authority_denied": True,
-        "error": "execute_codex_write is closed in Stage 6; use execute_write_via_worker",
-    }
-
-
 _STALE_EXECUTION_ACCEPT_GRACE_SECONDS = 120
 # A worker's process can legitimately exit an instant before _run()
 # finishes writing its terminal state to the row -- a poll landing in
@@ -2582,19 +2429,6 @@ def _in_flight_execution_for_lease(lease_id: str) -> Optional[dict]:
         return _estate_execution_provenance(row)
     finally:
         db.close()
-
-
-def execute_codex_write_durable(objective: str, *, repo_id: str, host_id: str,
-                                decision_id: Optional[str] = None,
-                                wait_timeout: float = 30.0,
-                                timeout: float = 1800.0) -> dict:
-    """Stage 6 (gate round 7 finding 1): the legacy in-process durable lane
-    is closed -- it validated the lease outside any serialized transaction
-    and ran workspace-write in-process with no run decision or tracked unit.
-    Every call is delegated to the Stage 6 worker lane, which re-validates
-    the exact lease inside `lease_serialized_transaction`. Deleted in Stage 9."""
-    return execute_write_via_worker(objective, repo_id=repo_id, host_id=host_id, decision_id=decision_id,
-                                    wait_timeout=wait_timeout, timeout=timeout)
 
 
 # Provider dispatch table (Workstream C: "cheap/strong paid capability
@@ -3247,13 +3081,10 @@ def run_task(task: dict, *, packet_authority: Optional[dict] = None) -> dict:
                     }
                 if result.get("lifecycle_state") in ("accepted", "running"):
                     # Durable execution still in flight past
-                    # execute_codex_write_durable's bounded wait -- the
-                    # outcome is not decided yet, so no
-                    # _update_decision_outcome call here:
-                    # execute_codex_write_durable's own background
-                    # thread records the final decision outcome once it
-                    # actually finishes, the same code path a fast
-                    # completion below already went through.
+                    # the write lane's bounded wait -- the outcome is not
+                    # decided yet, so no _update_decision_outcome call here:
+                    # the write lane records the final decision outcome when
+                    # it observes the execution finish.
                     reason = (
                         f"implementation-mode {provider_name.capitalize()} execution accepted on {route['route']['host']} "
                         "under the active repo lease -- poll GET /api/estate/run/{execution_id} "
@@ -3331,10 +3162,10 @@ def run_task(task: dict, *, packet_authority: Optional[dict] = None) -> dict:
                     executed_host_id=(result.get("placement") or {}).get("executed_host"),
                     concrete_model=result.get("concrete_model"),
                 )
-            # implementation_mode, terminal within execute_codex_write_durable's
+            # implementation_mode, terminal within the write lane's
             # wait_timeout: the decision outcome was already recorded by
-            # its background thread (see above), so only the response is
-            # built here -- recording it again would be a duplicate write.
+            # that lane (see above), so only the response is built here --
+            # recording it again would be a duplicate write.
             reason = (
                 f"local capability was insufficient; {executor_name} executed on "
                 f"{route['route']['host']}" + (" under the active repo lease" if implementation_mode else " read-only")

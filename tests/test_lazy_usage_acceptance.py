@@ -23,7 +23,7 @@ clear_fake_database_modules()
 import core.database as cdb
 from routes.lazy_usage_routes import setup_lazy_usage_routes
 from src import estate_router, estate_write_lane as lane, lazy_usage_runtime as rt, park_lease_ops
-from src import estate_worker_client
+from src import estate_worker_client, worktree_ops
 
 pytestmark = pytest.mark.lazy_usage_acceptance
 LAB = "hz2-workstation"
@@ -53,7 +53,9 @@ def acceptance(tmp_path, monkeypatch):
         "ok": False, "route": {"host": LAB, "executor": "none", "model_alias": "code-strong"},
         "hosts_checked": hosts})
     # Worker attests the worktree; the real preflight still checks the real DB lease.
-    monkeypatch.setattr(estate_router, "_codex_write_authority", lane._lease_authority)
+    monkeypatch.setattr(estate_router, "resolve_repo_path", lambda repo_id: str(root))
+    monkeypatch.setattr(worktree_ops, "is_live_checkout_path", lambda repo_id, path: False)
+    monkeypatch.setattr(worktree_ops, "verify_worktree", lambda repo_id, path, branch: {"ok": True, "path": path})
     worker = FakeWorker(monkeypatch, path=str(root))
     monkeypatch.setattr(park_lease_ops, "park_with_worktree", lambda repo, host, branch, session_id:
                         park_lease_ops.park_repo(repo, host, str(root), branch=branch, session_id=session_id))
