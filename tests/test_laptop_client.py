@@ -737,6 +737,16 @@ def test_where_lists_active_sessions(client, monkeypatch, capsys):
     assert "hz2-workstation" in out
 
 
+def test_where_shows_recent_session_outcomes(client, monkeypatch, capsys):
+    client.main(["config", "set", "--url", "http://lab:7001", "--token", "ody_x"])
+    capsys.readouterr()
+    body = {"active_sessions": [], "recent_outcomes": [{"id": "abc", "outcome": "disconnected"}]}
+    monkeypatch.setattr(client.urllib.request, "urlopen", lambda req, timeout=None: FakeResponse(body))
+
+    assert client.main(["where"]) == 0
+    assert json.loads(capsys.readouterr().out) == body
+
+
 def test_where_reports_scope_denial_clearly(client, monkeypatch, capsys):
     client.main(["config", "set", "--url", "http://lab:7001", "--token", "ody_readonly"])
 

@@ -16,7 +16,7 @@ file rather than a second launcher/config system.
     agent release <repo_id> [--host ID]
     agent heartbeat <repo_id> [--host ID]   # renew an active lease's heartbeat_at (run periodically during work)
     agent claude <auto|lab|home> "<task>" [--repo ID]   # resolve + dispatch, fails truthfully if unreachable
-    agent claude where                                    # active logical sessions
+    agent claude where                                    # active sessions + recent outcomes
 
 Reads the four canonical registries in config/*.yaml (committed, no secrets,
 no physical paths) plus a host-local file at ~/.aoteru/config.local.json
@@ -275,39 +275,11 @@ def _session_db():
     return get_db_session, LogicalSession
 
 
-_STALE_ACTIVE_SESSION_SECONDS = 300
-
-
 def _reconcile_stale_sessions(db, LogicalSession) -> int:
-    """Finding: 'failed or non-launched Claude sessions must not remain
-    active; add minimal reconciliation/cleanup semantics.' A session row
-    is written *before* the native launch is attempted (so a session_id
-    exists for correlation even in the error path); a launch that never
-    actually starts a process (no `claude` binary, unimplemented remote
-    dispatch) is fixed to write `status='failed'` directly at creation
-    time (see `cmd_claude`). This reconciliation pass is the backstop for
-    the case that fix can't cover: a wrapper process that itself dies
-    (killed, crashed) between creating the row and recording an outcome,
-    leaving `status='active'` with no `claude_session_id` ever set. A row
-    still young (< 5 min) is left alone — a real launch needs time to
-    report its session id back. Deliberately reuses `LogicalSession`
-    (no second lifecycle table) — this is cleanup of that one authority's
-    existing rows, not a new authority."""
-    from datetime import datetime, timedelta, timezone
-    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=_STALE_ACTIVE_SESSION_SECONDS)
-    stale = db.query(LogicalSession).filter(
-        LogicalSession.status == "active",
-        LogicalSession.claude_session_id.is_(None),
-        LogicalSession.created_at < cutoff,
-    ).all()
-    for row in stale:
-        row.status = "failed"
-        row.last_result = json.dumps({
-            "reconciled": True,
-            "reason": "stale active session with no claude_session_id recorded within "
-                      f"{_STALE_ACTIVE_SESSION_SECONDS}s — launch never confirmed",
-        })
-    return len(stale)
+    """Delegates to src.estate_router.reconcile_stale_sessions, the one rule
+    for when an `active` session row ends (same reason as `_host_reachable`)."""
+    from src.estate_router import reconcile_stale_sessions
+    return reconcile_stale_sessions(db, LogicalSession)
 
 
 def _host_by_role(estate: dict, role: str) -> dict | None:
@@ -344,15 +316,9 @@ def cmd_claude(args):
         fail(f"agent claude {args.mode} requires a task string")
 
     if args.mode == "where":
-        get_db_session, LogicalSession = _session_db()
-        with get_db_session() as db:
-            _reconcile_stale_sessions(db, LogicalSession)
-            rows = db.query(LogicalSession).filter(LogicalSession.status == "active").all()
-            sessions = [{
-                "id": r.id, "host_id": r.host_id, "repo_id": r.repo_id, "engine": r.engine,
-                "claude_session_id": r.claude_session_id, "last_result": r.last_result,
-            } for r in rows]
-        emit({"active_sessions": sessions}, args)
+        _session_db()  # same venv hint as dispatch when core.database is missing
+        from src.estate_router import active_logical_sessions
+        emit(active_logical_sessions(), args)
         return
 
     host_local = _load_host_local()
@@ -417,7 +383,7 @@ def cmd_claude(args):
             id=session_id, host_id=host["id"], repo_id=repo_id,
             worktree_path=repo["path"] if repo else None,
             engine="claude", status="failed",
-            last_result=json.dumps({"error": failure_reason}),
+            last_result=json.dumps({"outcome": "refused", "error": failure_reason}),
         ))
 
     # Emit the structured JSON (a caller parsing "ok" gets the detail) AND

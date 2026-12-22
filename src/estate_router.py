@@ -585,50 +585,103 @@ def eligible_hosts(repo_id: Optional[str] = None) -> list[dict]:
     return out
 
 
-_STALE_ACTIVE_SESSION_SECONDS = 300
+_STALE_ACTIVE_SESSION_SECONDS = 300          # unconfirmed launch, measured from created_at
+_SESSION_CONTACT_TIMEOUT_SECONDS = 1800      # confirmed session, measured from the last write (updated_at)
+_SESSION_PEER_STATES = ("held", "refused", "disconnected")
+_RECENT_SESSION_OUTCOME_SECONDS = 86400
+_RECENT_SESSION_OUTCOME_LIMIT = 20
+
+
+def _session_result(last_result: Optional[str]) -> dict:
+    """`LogicalSession.last_result` as a dict; {} when absent or not one."""
+    try:
+        value = json.loads(last_result or "{}")
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def reconcile_stale_sessions(db, LogicalSession) -> int:
-    """Sweep any `logical_sessions` row still `active` with no
-    `claude_session_id` recorded past a bounded staleness window to
-    `failed` (P5, Laptop Claude routing skill's session-mapping rule;
-    core.database.LogicalSession's docstring covers the write-time half
-    of this invariant). Centralized here — same reason `host_reachable`
-    lives in this module rather than in `scripts/agent` — so `agent claude
-    where` (local CLI) and `/api/estate/sessions` (HTTP, this module) read
-    one reconciliation rule, not two that could drift apart."""
-    from datetime import datetime, timedelta, timezone
-    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=_STALE_ACTIVE_SESSION_SECONDS)
-    stale = db.query(LogicalSession).filter(
-        LogicalSession.status == "active",
-        LogicalSession.claude_session_id.is_(None),
-        LogicalSession.created_at < cutoff,
-    ).all()
-    for row in stale:
+    """Give every `active` `logical_sessions` row a bounded end (P5 session
+    mapping; `scripts/agent` and `/api/estate/sessions` share this one rule).
+    A row becomes `failed` with `last_result.outcome` when:
+
+    - `last_result.peer_state` is "refused": at this call;
+    - it has no `claude_session_id` `_STALE_ACTIVE_SESSION_SECONDS` after
+      creation: the launch was never confirmed;
+    - it has one and nothing has written the row for
+      `_SESSION_CONTACT_TIMEOUT_SECONDS`.
+
+    The outcome is the recorded `peer_state` ("held", "refused",
+    "disconnected"), else "no_response". The earlier `last_result` is kept
+    under `previous`. Runs on read only and writes session rows only: a
+    session outcome says nothing about any `EstateExecution`."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    launch_cutoff = now - timedelta(seconds=_STALE_ACTIVE_SESSION_SECONDS)
+    contact_cutoff = now - timedelta(seconds=_SESSION_CONTACT_TIMEOUT_SECONDS)
+    ended = 0
+    for row in db.query(LogicalSession).filter(LogicalSession.status == "active").all():
+        previous = _session_result(row.last_result)
+        peer_state = previous.get("peer_state")
+        if peer_state not in _SESSION_PEER_STATES:
+            peer_state = None
+        if peer_state == "refused":
+            reason = "the remote peer refused the session"
+        elif row.claude_session_id is None:
+            if row.created_at >= launch_cutoff:
+                continue
+            reason = ("stale active session with no claude_session_id recorded within "
+                      f"{_STALE_ACTIVE_SESSION_SECONDS}s — launch never confirmed")
+        else:
+            if row.updated_at >= contact_cutoff:
+                continue
+            reason = f"no write to the session within {_SESSION_CONTACT_TIMEOUT_SECONDS}s"
+        result = {"reconciled": True, "outcome": peer_state or "no_response", "reason": reason}
+        if row.last_result:
+            result["previous"] = previous or row.last_result
         row.status = "failed"
-        row.last_result = json.dumps({
-            "reconciled": True,
-            "reason": "stale active session with no claude_session_id recorded within "
-                      f"{_STALE_ACTIVE_SESSION_SECONDS}s — launch never confirmed",
-        })
-    return len(stale)
+        row.last_result = json.dumps(result)
+        ended += 1
+    return ended
 
 
-def active_logical_sessions() -> list[dict]:
-    """Estate-wide active `LogicalSession` view — the laptop `where` mode
-    (execution contract's "Laptop Claude routing skill — required UX").
-    The checkout-free laptop client (companion/laptop_client/aoteru.py)
-    has no local `core.database` to query directly, so this is also the
-    body of `GET /api/estate/sessions` (routes/estate_routing_routes.py);
-    `scripts/agent`'s `agent claude where` reads the same rows locally."""
+def active_logical_sessions() -> dict:
+    """Estate-wide `LogicalSession` view for both `where` modes (execution
+    contract's "Laptop Claude routing skill — required UX"): `agent claude
+    where` locally and `GET /api/estate/sessions` for the checkout-free
+    laptop client.
+
+    Returns `active_sessions` and, separately, `recent_outcomes`: non-active
+    rows written in the last `_RECENT_SESSION_OUTCOME_SECONDS`, newest
+    first, at most `_RECENT_SESSION_OUTCOME_LIMIT`."""
     from core.database import LogicalSession, get_db_session
     with get_db_session() as db:
         reconcile_stale_sessions(db, LogicalSession)
+        db.flush()
         rows = db.query(LogicalSession).filter(LogicalSession.status == "active").all()
-        return [{
-            "id": r.id, "host_id": r.host_id, "repo_id": r.repo_id, "engine": r.engine,
-            "claude_session_id": r.claude_session_id, "last_result": r.last_result,
-        } for r in rows]
+        since = (datetime.now(timezone.utc).replace(tzinfo=None)
+                 - timedelta(seconds=_RECENT_SESSION_OUTCOME_SECONDS))
+        ended = db.query(LogicalSession).filter(
+            LogicalSession.status != "active",
+            LogicalSession.updated_at >= since,
+        ).order_by(LogicalSession.updated_at.desc()).limit(_RECENT_SESSION_OUTCOME_LIMIT).all()
+        recent = []
+        for r in ended:
+            result = _session_result(r.last_result)
+            recent.append({
+                "id": r.id, "host_id": r.host_id, "repo_id": r.repo_id, "engine": r.engine,
+                "claude_session_id": r.claude_session_id, "status": r.status,
+                "outcome": result.get("outcome"),
+                "reason": result.get("reason") or result.get("error"),
+                "ended_at": r.updated_at.isoformat(),
+            })
+        return {
+            "active_sessions": [{
+                "id": r.id, "host_id": r.host_id, "repo_id": r.repo_id, "engine": r.engine,
+                "claude_session_id": r.claude_session_id, "last_result": r.last_result,
+            } for r in rows],
+            "recent_outcomes": recent,
+        }
 
 
 _OLLAMA_BASE = "http://127.0.0.1:11434"

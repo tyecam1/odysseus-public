@@ -435,9 +435,9 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
 
 
 def cmd_where(args: argparse.Namespace) -> int:
-    """Estate-wide active `LogicalSession` view over HTTP
-    (GET /api/estate/sessions) — the laptop-side equivalent of
-    `agent claude where`, without needing a repo checkout."""
+    """Estate-wide `LogicalSession` view over HTTP (GET /api/estate/sessions):
+    `active_sessions` and, separately, `recent_outcomes` — the laptop-side
+    equivalent of `agent claude where`, without needing a repo checkout."""
     cfg = _load_config()
     result = _request(cfg, "GET", "/api/estate/sessions")
     if result["status"] in (401, 403):
@@ -794,7 +794,7 @@ def build_parser() -> argparse.ArgumentParser:
                             help="explicit paid provider for the paid lane, e.g. glm (read-only advisory); omit for the default")
         p_mode.add_argument("--timeout", type=float, default=_DEFAULT_EXECUTION_TIMEOUT)
 
-    sub.add_parser("where", help="list active logical estate sessions")
+    sub.add_parser("where", help="list active logical estate sessions and recent session outcomes")
 
     sub.add_parser("sync", help="install/refresh the aoteru-estate-routing Claude skill")
 
