@@ -213,6 +213,47 @@ def test_an_item_that_is_resolved_elsewhere_is_withdrawn_without_a_word(home):
     assert [i["state"] for i in rig.saved()["items"].values()] == ["withdrawn"]
 
 
+def test_a_withdrawn_item_that_comes_back_is_asked_again(home):
+    """Its card could not be read for one cycle; without this it stayed silent for three days."""
+    rig = Rig(home)
+    rig.open_one()
+    waiting, sent = rig.candidates, len(rig.phone.sent)
+    rig.candidates = []
+    rig.run(T0 + 40 * 60)
+    rig.candidates = waiting
+    rig.run(T0 + 41 * 60)
+    item, = rig.saved()["items"].values()
+    assert item["state"] == "queued" and item["done_at"] is None and len(rig.phone.sent) == sent
+    rig.run(T0 + 75 * 60)
+    item, = rig.saved()["items"].values()
+    assert item["state"] == "open" and len(rig.phone.sent) == sent + 1
+    rig.run(T0 + 5 * 86400)
+    assert len(rig.saved()["items"]) == 1                     # the old withdrawal time cannot expire it
+
+
+def test_an_uncertain_fallback_send_can_be_answered_where_it_arrived(home):
+    """The route answers 403, the shared topic takes the message and its answer is lost on the way back."""
+    rig = two_way_rig(home)
+    deliver = rig.phone.send
+
+    def send(target, title, body, priority):
+        if target["url"].endswith("/odysseus-approvals"):
+            target["_refused"].append(403)
+            return False
+        deliver(target, title, body, priority)
+        raise TimeoutError("the answer was lost")
+
+    rig.phone.send = send
+    rig.run(T0)
+    rig.run(T0 + 31 * 60)
+    rig.phone.send = deliver
+    item, = [i for i in rig.saved()["items"].values() if i["state"] == "open"]
+    assert item["topic"] == f"{BASE}/alerts-topic-1234"
+    rig.phone.say(f"no {item['label']}", T0 + 33 * 60, topic=item["topic"])
+    rig.run(T0 + 34 * 60)
+    assert len(rig.applied) == 1
+
+
 def test_a_failed_send_gives_the_slot_back_and_retries_later(home):
     rig = Rig(home)
     rig.run(T0)
@@ -1992,6 +2033,7 @@ def test_a_decision_typed_before_the_current_version_was_sent_is_refused(home):
     rig.phone.say("approve O1", sent_at - 20)
     rig.run(T0 + 41 * 60)
     assert rig.applied == [] and "was sent again after your message" in rig.phone.sent[-1]["body"]
+    assert {e["kind"] for e in rig.saved()["loose"]} == {"open"}          # it still needs an answer, so it is not tidied away
 
 
 def test_a_changed_card_is_a_new_request_with_a_new_label(home):

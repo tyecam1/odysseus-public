@@ -1313,7 +1313,8 @@ def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, appl
             if state.get("echo") and state["echo"].get("item") == key:
                 state["echo"] = None
         elif key in candidates and (
-            (item["state"] in ("queued", "open", "answered") and candidates[key].get("fp") != item.get("fp"))
+            item["state"] == "withdrawn"                    # it left the list and came back, for example after an unreadable card
+            or (item["state"] in ("queued", "open", "answered") and candidates[key].get("fp") != item.get("fp"))
             or (item["kind"] == "approval" and candidates[key].get("task_revision")
                 and candidates[key].get("opened_at") != item.get("opened_at"))
         ):
@@ -1322,7 +1323,7 @@ def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, appl
             item.update(label=None, state="queued", seen_at=now_ts, fp=candidates[key].get("fp"), sent_at=None, name=None,
                         ask=None, detail=None, retry_at=None, opened_at=candidates[key].get("opened_at"),
                         card_line=plain(candidates[key].get("card_line") or candidates[key].get("title") or "", 90))
-            item.update(first_sent_at=None, unconfirmed_at=None, resends=0)
+            item.update(first_sent_at=None, unconfirmed_at=None, resends=0, done_at=None)
             if state.get("echo") and state["echo"].get("item") == key:
                 state["echo"] = None
         if item["state"] in ("answered", "withdrawn", "parked") and now_ts - item.get("done_at", item["seen_at"]) > 3 * 86400:
@@ -1570,8 +1571,8 @@ def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, appl
                 and not quiet(clock()) and channel["url"] != (confirmation_topic if repeat else held_topic)):
             log.warning("owner inbox: the routed approval topic refused the package; using the shared channel")
             result, _ = post(channel["url"], *package, 4, finish=False)
-            if result == "accepted":
-                item["topic"] = channel["url"]
+            if result in ("accepted", "ambiguous"):
+                item["topic"] = channel["url"]               # the route refused it, so it can only be here
         if result in ("accepted", "ambiguous"):
             if result == "accepted" and repeat:
                 _retire(state, previous)                 # delete only after the replacement is accepted
@@ -1682,7 +1683,7 @@ def _retire(state: dict, item: dict, now_ts: float = 0.0, delay: float = 0.0) ->
 
 
 _UNRESOLVED = ("I did not catch", "I read ", "Which one", "I do not see", "Nothing is waiting", "Use the full label", "That request is waiting",
-               "More than one", "I will not approve in bulk", "That looks like a secret", "I can only approve or decline", "was sent again")
+               "More than one", "I will not approve in bulk", "That looks like a secret", "I can only approve or decline")
 
 
 def _evidence(path, record: dict) -> None:
@@ -1727,7 +1728,7 @@ def _track(state: dict, message: dict, reply_ch: dict, ack, result: dict, text: 
                 if (e["url"], e["msg"]) not in queued and len(state["retire"]) < MAX_RETIRE:
                     state["retire"].append({**e, "tries": 0, "due": now_ts + RESOLVED_PURGE_DELAY})
     else:
-        kind = "open" if any(say.startswith(p) for p in _UNRESOLVED) else "done"
+        kind = "open" if say.startswith(_UNRESOLVED) or "was sent again after your message" in say else "done"
         for e in refs:
             state["loose"] = (state["loose"] + [{**e, "t": now_ts, "kind": kind}])[-MAX_LOOSE:]
     if result.get("out"):
