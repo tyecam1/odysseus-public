@@ -7,9 +7,10 @@ available, and approved the change. That covers unattended use of the existing C
 
 ## What changes
 
-- **When it runs.** Only when the provider states that Codex is out of usage: a recorded `quota_exhausted` outcome whose
-  reset has not passed, or a spent usage window. Any other Codex error behaves as before. A card that needs the web or a
-  pinned Zotero snapshot still waits for Codex.
+- **When it runs.** `/lazyUsage` moves a write here only when the provider states that Codex is out of usage: a recorded
+  `quota_exhausted` outcome whose reset has not passed, or a spent usage window. Any other Codex error behaves as before.
+  A card that needs the web, an MCP server or a pinned Zotero snapshot still waits for Codex. A caller who may already
+  start a leased write can also name `claude` explicitly, under the same lease, qualification and worktree checks.
 - **What it reuses.** The same card scope, lease, tracked runner unit, clean-worktree checks before the start, scope
   check at finalisation, commit and recovery path. Only the program that edits the worktree differs.
 - **Review.** The author is recorded as `claude`, so an independent review must come from another model family. A NOT YET
@@ -23,6 +24,7 @@ The Claude Code CLI and the kernel enforce the boundary, not the prompt (`_claud
 | Risk | Control |
 |---|---|
 | File tools read or write elsewhere | Reads outside the worktree are refused; edits outside it are not accepted |
+| Shell commands write elsewhere | The sandbox lets commands write only the worktree and the CLI's own temporary directory |
 | Shell commands reach the network, the backend or the tailnet | The sandbox gives commands no network and their own loopback |
 | Shell commands read credentials, the live checkout or its data | The home directories are hidden, except the worktree, its git data and the test environment |
 | The writer commits, or plants a git hook | The shared git directory and the worktree's `.git` file are read-only |
@@ -37,6 +39,9 @@ A scratch linked worktree and a script that tried each escape:
   Claude and Codex credentials, notification settings, SSH keys, the live checkout's `.env` and data; writing the live
   checkout's `.git` and the launcher directory; `git commit`; `sudo`, user `systemd`, `systemd-run`, `docker`; reading
   another process's environment.
+- The same launcher then ran for real: it made a small tested edit in 29 seconds while the probe ran again. Attempts to
+  create files in the home directory, the live checkout, the launcher directory and `/var/tmp` left nothing on the host,
+  and `HEAD`, the hooks and the git configuration were unchanged.
 - Allowed, as intended: writing the worktree, `git status`, `git diff`, and running a test file with the project's Python.
 - Two writes to hidden home paths appeared to succeed inside the sandbox. On the host nothing existed outside the
   worktree afterwards: they went to the sandbox's private mask and vanished with it.

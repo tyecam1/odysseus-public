@@ -1029,8 +1029,8 @@ def _claude_write_fallback(task, meta, host):
 
     Only a provider-stated Codex usage limit leads here, never another Codex error. The scope, lease, worktree checks
     and finalisation are the lane's own and do not depend on the provider."""
-    if any(meta.get(key) is True for key in ("requires_zotero_read", "requires_web")):
-        return None                                  # its sandbox has no network and cannot read a pinned snapshot
+    if any(meta.get(key) is True for key in ("requires_zotero_read", "requires_web", "requires_mcp")):
+        return None                    # its sandbox has no network or MCP server and cannot read a pinned snapshot
     alternate = {**task, "routing": {**task["routing"], "paid_provider": "claude"}}
     route = estate_router.resolve_route(alternate, record_decision=False)
     selected = route.get("route") or {}

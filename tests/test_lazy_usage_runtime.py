@@ -1091,7 +1091,8 @@ def test_write_moves_to_the_claude_lane_while_codex_is_out_of_usage(db, frontier
 @pytest.mark.parametrize("case, blocker", [
     ("not_qualified", "provider_usage_window"), ("other_host", "provider_usage_window"),
     ("claude_blocked", "provider_usage_window"), ("requires_web", "provider_usage_window"),
-    ("requires_zotero_read", "provider_usage_window"), ("codex_auth_failed", "provider_unavailable")])
+    ("requires_mcp", "provider_usage_window"), ("requires_zotero_read", "provider_usage_window"),
+    ("codex_auth_failed", "provider_unavailable")])
 def test_the_claude_write_fallback_fails_closed(db, frontier, monkeypatch, case, blocker):
     add, _ = frontier
     card = add(write=True, **({case: True} if case.startswith("requires_") else {}))
