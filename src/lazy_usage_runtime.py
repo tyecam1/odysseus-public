@@ -3347,13 +3347,17 @@ def advance(db, run_id):
             exhausted = not (frontier["records"] or frontier["unavailable"] or frontier["warnings"]
                              or run.checkpoint.get("owed_reviews"))
             waiting_for_usage = "provider_usage_window" in skips.values()
+            # A plain recheck makes no call, so waiting for the owner or a provider costs no turn: the run must still
+            # be alive when the answer comes. A turn that is about to stage advisor intake is charged, which bounds it.
+            intake = bool(candidates) and advisor.can_review(run, intake=True)
             if not exhausted and not waiting_for_usage:
-                _charge(run, no_delivery_turns=1)
+                if intake:
+                    _charge(run, no_delivery_turns=1)
                 reason = _budget_reason(run)
                 if reason:
                     return _finish(db, run, "budget_exhausted", reason)
             outcome = WORK_EXHAUSTED if exhausted else USAGE_WINDOW_WAIT if waiting_for_usage else NO_ELIGIBLE_FRONTIER
-            if candidates and advisor.can_review(run, intake=True):
+            if intake:
                 _checkpoint(run, development_intake_outcome=outcome)
                 return _park(db, run, advisor.INTAKE_REASON, automatic=False, next_action="advisor_review")
             return _settle_idle_frontier(db, run, outcome)

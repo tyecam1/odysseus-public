@@ -1396,6 +1396,23 @@ def test_all_cards_window_blocked_parks_without_charging_no_delivery_turns(db, f
         db.commit()
 
 
+def test_waiting_for_the_owner_does_not_end_the_run(db, frontier, monkeypatch):
+    """A recheck that finds nothing ready makes no call, so the run must still be there when the owner answers."""
+    add, _ = frontier
+    add("a-gated", approval_required=True, write=True)
+    monkeypatch.setattr(estate_router, "run_task", fail_dispatch)
+    monkeypatch.setattr(park_lease_ops, "park_with_worktree", fail_dispatch)
+    monkeypatch.setattr(rt, "_choose", lambda *args, **kwargs: None)
+    run_id = activate(db)
+    for _ in range(rt.CEILINGS["max_no_delivery_turns"] + 2):
+        view = rt.advance(db, run_id)
+        assert view["state"] == "paused" and view["checkpoint"]["pause_reason"] == rt.NO_ELIGIBLE_FRONTIER
+        assert view["counters"].get("no_delivery_turns", 0) == 0 and view["counters"]["paid_calls"] == 0
+        row = db.get(LazyUsageRun, run_id)
+        row.checkpoint = {**row.checkpoint, "recheck_at": (utcnow_naive() - timedelta(seconds=1)).isoformat()}
+        db.commit()
+
+
 @pytest.mark.parametrize("review_kind", ["review", "independent-review", "bucket"])
 @pytest.mark.parametrize("alternate_model", [None, "glm-4", "sol", "glm-flash"])
 def test_quota_failover_revalidates_concrete_reviewer(db, frontier, monkeypatch, review_kind, alternate_model):
