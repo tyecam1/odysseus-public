@@ -66,7 +66,7 @@ hosts:
     worker:
       enabled: true
       transport: local
-      qualified_executors: [deterministic, local, codex, codex-write, glm, glm-flash, claude]
+      qualified_executors: [deterministic, local, codex, codex-write, glm, glm-flash, claude, claude-write]
 
   home:
     role: worker
@@ -146,13 +146,13 @@ Use only as a seed policy; P7/live benchmark evidence overrides it.
 
 Use lower-cost eligible lanes for scouting and deterministic verification whenever adequate. Use the independent review policy below for a model verdict.
 
-Use the qualified, lease-gated write route for routine subscription implementation. Codex currently supplies that route, subject to the subscription currency policy. Sonnet is the Aoteru conversational foreman and can perform qualified advisory coordination.
+Use the qualified, lease-gated write route for routine subscription implementation. Codex supplies that route, subject to the subscription currency policy; `claude-write` supplies it while Codex is out of usage. Sonnet is the Aoteru conversational foreman and can perform qualified advisory coordination.
 
 Sol and Opus are candidates for evidence-triggered escalation in their qualified roles. Independent review follows AGENTS.md “Decision authority”.
 
 ## Independent review
 
-Model verdicts for merge, acceptance and closure follow AGENTS.md “Decision authority”: the newest Sol verifies the exact head and the newest Opus decides. Qualified cheaper lanes (Haiku, Terra, standard GLM) may run bounded, labelled sub-checks; GLM-Flash is mechanical only.
+Model verdicts for merge, acceptance and closure follow AGENTS.md “Decision authority”: the newest Sol verifies the exact head (standard GLM while Codex is out of usage) and the newest Opus decides. Qualified cheaper lanes (Haiku, Terra, standard GLM) may run bounded, labelled sub-checks; GLM-Flash is mechanical only.
 
 - Run deterministic diff, tests, lint, type/schema and source checks before
   model inference. Narrow review to changed files and new evidence since the
@@ -658,6 +658,10 @@ Git, prompt text, logs or the backend config.
    `candidate_opt_in` or `allow_unqualified_candidate`. Qualify the
    implementation route with realistic paired work, permissions and
    deterministic tests before production activation.
+   A repository **write** moves to the qualified `claude-write` lane
+   instead: the same card scope, lease, worktree checks and finalisation,
+   under the CLI's own sandbox. Its author family is Anthropic, so the
+   independent review must come from another family.
 6. If no qualified GLM is available, proceed with independent deterministic
    work and any other eligible worker according to the current provider
    policy. Record a truthful `no_qualified_fallback` blocker for the

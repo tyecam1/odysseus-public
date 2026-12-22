@@ -249,7 +249,11 @@ def delegation_preflight(units: Iterable[dict]) -> dict:
             continue
         if structural_lane == "codex_eligible":
             alias = capabilities[0] if capabilities else None
-            provider = estate_router._resolve_paid_provider(alias).get("provider")
+            write_required = _requires_repo_write(unit)
+            # An explicit Claude write is judged on its own lane; everything else stays the Codex code gate.
+            lane = "claude" if explicit_provider == "claude" and write_required else "codex"
+            provider = "claude" if lane == "claude" else estate_router._resolve_paid_provider(alias).get("provider")
+            lane_health = provider_health if lane == "codex" else estate_router.provider_allows_dispatch("claude")
             host_ready = bool((route.get("route") or {}).get("host"))
             # Stage 7 finding 4: Codex readiness is judged on THIS unit's
             # routed host (worker-attested), not on whichever host is first.
@@ -258,17 +262,17 @@ def delegation_preflight(units: Iterable[dict]) -> dict:
                 unit_codex_live, unit_codex_detail = False, "no routed host"
             else:
                 try:
-                    unit_health = worker_health(unit_host).get("codex") or {}
+                    unit_health = worker_health(unit_host).get("codex" if lane == "codex" else "claude-write") or {}
                     unit_codex_live = bool(unit_health.get("available"))
                     unit_codex_detail = unit_health.get("detail")
                 except WorkerTransportError as exc:
                     unit_codex_live, unit_codex_detail = False, f"worker unreachable: {exc.code}: {exc}"
-                codex_by_host[unit_host] = {"available": unit_codex_live and provider_health["allowed"],
-                    "reason": provider_health["reason"] if not provider_health["allowed"] else
-                              "live" if unit_codex_live else unit_codex_detail}
+                if lane == "codex":
+                    codex_by_host[unit_host] = {"available": unit_codex_live and provider_health["allowed"],
+                        "reason": provider_health["reason"] if not provider_health["allowed"] else
+                                  "live" if unit_codex_live else unit_codex_detail}
             write_authority = None
             write_ready = True
-            write_required = _requires_repo_write(unit)
             if write_required:
                 route_host = (route.get("route") or {}).get("host")
                 backend_host = estate_router.current_host_id()
@@ -287,33 +291,33 @@ def delegation_preflight(units: Iterable[dict]) -> dict:
                         (
                             authority.get("error")
                             if authority is not None else
-                            "codex-write requires an active non-stale repo lease held by the execution host"
+                            f"{lane}-write requires an active non-stale repo lease held by the execution host"
                         )
                     ),
                 }
             # Stage 7 round-2 finding 2: the recommended executor must be
             # qualified on the routed host, exactly as dispatch requires.
-            needed = "codex-write" if write_required else "codex"
+            needed = f"{lane}-write" if write_required else "codex"
             unit_entry = next((h for h in (route.get("hosts_checked") or [])
                                if h.get("host_id") == unit_host), None) or {}
             executor_qualified = needed in (unit_entry.get("qualified_executors") or [])
-            ok = host_ready and unit_codex_live and provider == "codex" and write_ready and executor_qualified
-            ok = ok and provider_health["allowed"]
+            ok = host_ready and unit_codex_live and provider == lane and write_ready and executor_qualified
+            ok = ok and lane_health["allowed"]
             evidence = []
-            if not provider_health["allowed"]:
-                evidence.append(provider_health["reason"] + "; no automatic substitution for this code gate")
+            if not lane_health["allowed"]:
+                evidence.append(lane_health["reason"] + "; no automatic substitution for this code gate")
             if not host_ready:
                 evidence.append(route.get("reason") or route.get("error") or "no eligible host")
             if not unit_codex_live:
-                evidence.append(f"codex unavailable: {unit_codex_detail}")
-            if provider != "codex":
+                evidence.append(f"{lane} unavailable: {unit_codex_detail}")
+            if provider != lane:
                 evidence.append(f"configured paid provider for {alias!r} is {provider!r}, not codex")
             if host_ready and not executor_qualified:
                 evidence.append(f"executor {needed!r} not qualified on {unit_host!r}")
             if write_authority and not write_ready:
                 evidence.append(write_authority["reason"])
             why = (
-                f"substantial separable code work; Codex is live on {(route.get('route') or {}).get('host')}"
+                f"substantial separable code work; {lane.capitalize()} is live on {(route.get('route') or {}).get('host')}"
                 if ok else "; ".join(evidence)
             )
             alternative = (route.get("route") or {}) if not write_required and route.get("ok") else {}
@@ -323,7 +327,7 @@ def delegation_preflight(units: Iterable[dict]) -> dict:
                 "index": index,
                 "task_class": task["task_class"],
                 "classification": structural_lane,
-                "recommended_route": (("codex-write" if write_required else "codex") if provider_health["allowed"]
+                "recommended_route": (needed if lane_health["allowed"]
                                       else alternative.get("executor") if ok else None),
                 "ok": ok,
                 "requires_justification": False,
@@ -332,7 +336,7 @@ def delegation_preflight(units: Iterable[dict]) -> dict:
                 "hosts_checked": route.get("hosts_checked") or hosts,
                 "capability_resolutions": route.get("capability_resolutions") or [],
                 "write_authority": write_authority,
-                "provider_health": provider_health,
+                "provider_health": lane_health,
                 "reason": why,
             })
             continue

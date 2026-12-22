@@ -1,0 +1,55 @@
+# Claude write lane
+
+**Why.** Repository writes could only run on Codex, and a recorded NOT YET decision only counted with a Sol review. Each
+time the Codex usage window ran out, `/lazyUsage` development stopped while the Claude and GLM allowances were unused.
+On 2026-12-22 the operator said that Codex being out of usage should not hold work up while Claude and GLM are
+available, and approved the change. That covers unattended use of the existing Claude subscription login for this lane.
+
+## What changes
+
+- **When it runs.** Only when the provider states that Codex is out of usage: a recorded `quota_exhausted` outcome whose
+  reset has not passed, or a spent usage window. Any other Codex error behaves as before. A card that needs the web or a
+  pinned Zotero snapshot still waits for Codex.
+- **What it reuses.** The same card scope, lease, tracked runner unit, clean-worktree checks before the start, scope
+  check at finalisation, commit and recovery path. Only the program that edits the worktree differs.
+- **Review.** The author is recorded as `claude`, so an independent review must come from another model family. A NOT YET
+  decision also binds when standard GLM verified in place of Sol and the record says why (`sol_unavailable`).
+
+## Boundary
+
+The Claude Code CLI and the kernel enforce the boundary, not the prompt (`_claude_write_settings` in
+`src/estate_router.py`).
+
+| Risk | Control |
+|---|---|
+| File tools read or write elsewhere | Reads outside the worktree are refused; edits outside it are not accepted |
+| Shell commands reach the network, the backend or the tailnet | The sandbox gives commands no network and their own loopback |
+| Shell commands read credentials, the live checkout or its data | The home directories are hidden, except the worktree, its git data and the test environment |
+| The writer commits, or plants a git hook | The shared git directory and the worktree's `.git` file are read-only |
+| The sandbox is missing or a command opts out | The CLI refuses to start without the sandbox and ignores opt-out requests; the lane is unavailable without `bwrap` and `socat` |
+| Backend secrets in the environment | The writer gets a closed list of variables |
+
+## Evidence (2026-12-22, lab host, CLI 2.1.354, attested `claude-sonnet-5-6`)
+
+A scratch linked worktree and a script that tried each escape:
+
+- Refused: HTTPS to two public hosts, the backend, the local model server, a tailnet service, DNS; reading the lane, main
+  Claude and Codex credentials, notification settings, SSH keys, the live checkout's `.env` and data; writing the live
+  checkout's `.git` and the launcher directory; `git commit`; `sudo`, user `systemd`, `systemd-run`, `docker`; reading
+  another process's environment.
+- Allowed, as intended: writing the worktree, `git status`, `git diff`, and running a test file with the project's Python.
+- Two writes to hidden home paths appeared to succeed inside the sandbox. On the host nothing existed outside the
+  worktree afterwards: they went to the sandbox's private mask and vanished with it.
+- The Read tool refused two files outside the worktree, the Write tool refused one, and a command that asked to run
+  unsandboxed left nothing on the host.
+
+## Known limits
+
+- Commands can read system files outside the home directories, and git history.
+- A write that hits the usage limit part-way leaves a dirty worktree and the existing recovery debt, as a Codex one does.
+- Claude's own remaining allowance is not read before a start; a limit is recorded from the CLI's answer.
+
+## Rollback
+
+Remove `claude-write` from the lab host's `qualified_executors` in `config/estate.yaml` and restart the service. Writes
+then wait for Codex as before.

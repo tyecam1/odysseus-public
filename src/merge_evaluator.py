@@ -104,6 +104,14 @@ def sol_model(provider):
     return isinstance(provider, str) and re.fullmatch(r"gpt-[0-9]+(?:\.[0-9]+)?-sol(?:-[a-z0-9.-]+)?", provider.lower())
 
 
+def verifier_model(review):
+    """Sol, or standard GLM in its place when the record states why Sol was unavailable (AGENTS.md, Decision authority)."""
+    provider = review.get("reviewer_provider")
+    return bool(sol_model(provider) or (
+        isinstance(provider, str) and re.fullmatch(r"glm-[0-9]+(?:\.[0-9]+)?", provider.lower())
+        and _text(review.get("sol_unavailable"))))
+
+
 def evaluate(repo_id, pr, card, policy, *, now, family, residual_hook=False, redundant_review_id=None):
     """Evaluate one owner-card evidence chain against a current GitHub PR observation.
 

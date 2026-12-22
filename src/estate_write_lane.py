@@ -164,7 +164,7 @@ def _record_outcome(row, state: str, host_id: str, result: Optional[dict] = None
         row.decision_id, status="complete" if gate == "pass" else "failed",
         deterministic_gate=gate, latency_ms=(result or {}).get("latency_ms"),
         escalation_reason="insufficient_capability" if gate == "pass" else "worker_failed",
-        executor="codex-write", escalated=True, actual_route="codex-write",
+        executor=row.executor, escalated=True, actual_route=row.executor,
         verification_outcome=gate, executed_host_id=host_id,
         concrete_model=(result or {}).get("concrete_model"),
     )
@@ -221,7 +221,11 @@ def _admission_outcome(blocker) -> dict:
 # Admission + dispatch (plan Stage 6 steps 1-9)
 # ---------------------------------------------------------------------
 
-def execute_write_via_worker(objective: str, *, repo_id: str, host_id: str,
+WRITE_PROVIDERS = ("codex", "claude")
+WRITE_EXECUTORS = frozenset(f"{provider}-write" for provider in WRITE_PROVIDERS)
+
+
+def execute_write_via_worker(objective: str, *, repo_id: str, host_id: str, provider: str = "codex",
                              decision_id: Optional[str] = None,
                              subject=None, head_sha=None, function=None,
                              wait_timeout: float = 30.0, timeout: float = 1800.0,
@@ -230,9 +234,13 @@ def execute_write_via_worker(objective: str, *, repo_id: str, host_id: str,
     from sqlalchemy.exc import IntegrityError
     from core.database import EstateExecution, ParkLease, lease_serialized_transaction
 
+    lane = f"{provider}-write"
+    if lane not in WRITE_EXECUTORS:
+        return {"ok": False, "provider": lane, "authority_denied": True, "error_code": "provider_unqualified",
+                "error": f"provider {provider!r} has no write lane"}
     authority = _lease_authority(repo_id, host_id)                                   # step 1
     if not authority["ok"]:
-        return {"ok": False, "provider": "codex-write", "authority_denied": True,
+        return {"ok": False, "provider": lane, "authority_denied": True,
                 "error": authority["error"], "error_code": authority["code"]}
     lease_id, branch, worktree_path = authority["lease_id"], authority["branch"], authority["worktree_path"]
 
@@ -246,10 +254,10 @@ def execute_write_via_worker(objective: str, *, repo_id: str, host_id: str,
             blocker = park_lease_ops._unresolved_execution(db, lease_id)
             if blocker is not None:
                 reuse = _admission_outcome(blocker)
-                return {"ok": True, "provider": "codex-write", **reuse,
+                return {"ok": True, "provider": lane, **reuse,
                         "next_action": _next_action_observe(reuse["execution_id"])}
     except _Refusal as refusal:
-        return {"ok": False, "provider": "codex-write", "authority_denied": False,
+        return {"ok": False, "provider": lane, "authority_denied": False,
                 "error_code": refusal.code, "error": str(refusal), **refusal.extra}
 
     verify, exc = _worker(host_id, "worktree.verify",                                  # step 2
@@ -259,15 +267,15 @@ def execute_write_via_worker(objective: str, *, repo_id: str, host_id: str,
         # Verification could not complete (budget exhausted, a live earlier
         # verification, transport): no row, no state change -- a transient,
         # retryable availability outcome, never an authority verdict.
-        return {"ok": False, "provider": "codex-write", "authority_denied": False, "retryable": True,
+        return {"ok": False, "provider": lane, "authority_denied": False, "retryable": True,
                 "error_code": "worktree_verification_unavailable",
                 "error": f"worktree verification on {host_id!r} did not complete: {exc.code}: {exc}"}
     if exc is not None or not verify.get("ok"):
-        return {"ok": False, "provider": "codex-write", "authority_denied": True, "error_code": "authority_denied",
+        return {"ok": False, "provider": lane, "authority_denied": True, "error_code": "authority_denied",
                 "error": f"worktree verification failed on {host_id!r}: "
                          f"{getattr(exc, 'code', '') or ''} {exc or verify.get('reason')}".strip()}
     if verify.get("clean") is not True:
-        return {"ok": False, "provider": "codex-write", "authority_denied": True, "error_code": "worktree_not_clean",
+        return {"ok": False, "provider": lane, "authority_denied": True, "error_code": "worktree_not_clean",
                 "error": f"leased worktree {worktree_path!r} on {host_id!r} is not clean"}
     admission_head = verify.get("head_sha")
 
@@ -290,14 +298,14 @@ def execute_write_via_worker(objective: str, *, repo_id: str, host_id: str,
             blocker = park_lease_ops._unresolved_execution(db, lease_id)                  # step 4
             if blocker is not None:
                 reuse = _admission_outcome(blocker)
-                return {"ok": True, "provider": "codex-write", **reuse,
+                return {"ok": True, "provider": lane, **reuse,
                         "next_action": _next_action_observe(reuse["execution_id"])}
             if admission_guard is not None and not admission_guard(db, execution_id):
                 raise _Refusal("activation_stopped", "bounded activation no longer permits dispatch")
             now = _now()
             db.add(EstateExecution(                                                        # step 5
                 id=execution_id, decision_id=decision_id, objective=objective,
-                executor="codex-write", provider="codex", host_id=host_id, repo_id=repo_id,
+                executor=lane, provider=provider, host_id=host_id, repo_id=repo_id,
                 lease_id=lease_id, worktree_path=worktree_path, branch=branch,
                 lifecycle_state="accepted", worktree_resolution="unresolved",
                 worker_handle_json=json.dumps(PLACEHOLDER),
@@ -318,21 +326,21 @@ def execute_write_via_worker(objective: str, *, repo_id: str, host_id: str,
                 except Exception:
                     log.exception("submission telemetry failed; execution is unaffected")
     except _Refusal as refusal:
-        return {"ok": False, "provider": "codex-write", "authority_denied": refusal.code == "write_lease_missing",
+        return {"ok": False, "provider": lane, "authority_denied": refusal.code == "write_lease_missing",
                 "error_code": refusal.code, "error": str(refusal), **refusal.extra}
     except IntegrityError:
         # The unresolved-row index caught a truly concurrent admission.
         with lease_serialized_transaction(lease_id=lease_id) as db:
             blocker = park_lease_ops._unresolved_execution(db, lease_id)
             if blocker is None:
-                return {"ok": False, "provider": "codex-write", "error_code": "admission_conflict",
+                return {"ok": False, "provider": lane, "error_code": "admission_conflict",
                         "error": f"admission conflict on lease {lease_id} could not be resolved"}
             try:
                 reuse = _admission_outcome(blocker)
             except _Refusal as refusal:
-                return {"ok": False, "provider": "codex-write", "error_code": refusal.code,
+                return {"ok": False, "provider": lane, "error_code": refusal.code,
                         "error": str(refusal), **refusal.extra}
-        return {"ok": True, "provider": "codex-write", **reuse,
+        return {"ok": True, "provider": lane, **reuse,
                 "next_action": _next_action_observe(reuse["execution_id"])}
 
     _dispatch_start(execution_id)                                                          # steps 6-7
@@ -341,7 +349,7 @@ def execute_write_via_worker(objective: str, *, repo_id: str, host_id: str,
     thread.start()
     thread.join(wait_timeout)                                                              # step 9
     row = _load_row(execution_id)
-    response = {"ok": True, "provider": "codex-write", "execution_id": execution_id, "dispatch": "new",
+    response = {"ok": True, "provider": lane, "execution_id": execution_id, "dispatch": "new",
                 "lifecycle_state": row.lifecycle_state if row else "accepted",
                 "next_action": _next_action_observe(execution_id)}
     if row is not None and row.lifecycle_state in _TERMINAL:
@@ -351,7 +359,7 @@ def execute_write_via_worker(objective: str, *, repo_id: str, host_id: str,
 
 def _start_payload(row) -> dict:
     return {
-        "execution_id": row.id, "kind": "codex-write", "objective": row.objective,
+        "execution_id": row.id, "kind": row.executor, "objective": row.objective,
         "repo_id": row.repo_id,
         "timeout_s": max(1.0, (row.execution_deadline_at - row.submitted_at).total_seconds())
         if row.execution_deadline_at and row.submitted_at else 1800.0,

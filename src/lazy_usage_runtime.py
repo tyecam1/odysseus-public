@@ -64,7 +64,7 @@ KINDS = ("implementation", "reconnaissance", "evidence", "review", "protected_ha
 # Implementation always delivers. An evidence card delivers when it names a deliverable surface
 # inside the review-side staging area (`_within_review_area`). A `review` card has no delivering
 # lane yet: its writer would have to be an attested economical reviewer (`_reviewer_allowed`), and
-# the only qualified write lane is codex. Reconnaissance and protected handoffs never deliver.
+# writes go to codex, or to the qualified Claude write lane while codex is out of usage. Reconnaissance and protected handoffs never deliver.
 DELIVERING_KINDS = frozenset({"implementation", "evidence"})
 REVIEW_SIDE_KINDS = frozenset({"evidence"})
 REVIEW_SIDE_PREFIX = "automation/review/"
@@ -640,7 +640,7 @@ def _acceptance_increment(run, task_ref, meta):
     review = [row for row in reviews if isinstance(row, dict) and row.get("ref") == review_ref]
     judge = [row for row in reviews if isinstance(row, dict) and row.get("ref") == judge_ref]
     if (len(review) != 1 or review[0].get("commit_sha") != sha
-            or not merge_evaluator.sol_model(review[0].get("reviewer_provider"))
+            or not merge_evaluator.verifier_model(review[0])
             or review[0].get("execution_id", execution_id) != execution_id):
         return None
     if (len(judge) != 1 or judge[0].get("commit_sha") != sha or judge[0].get("execution_id") != execution_id
@@ -1024,6 +1024,24 @@ def _parallel_blocker(run, children, record, meta, write, host, provider):
     return None
 
 
+def _claude_write_fallback(task, meta, host):
+    """The same write on the Claude lane while Codex is out of usage, or None (then the card waits as before).
+
+    Only a provider-stated Codex usage limit leads here, never another Codex error. The scope, lease, worktree checks
+    and finalisation are the lane's own and do not depend on the provider."""
+    if any(meta.get(key) is True for key in ("requires_zotero_read", "requires_web")):
+        return None                                  # its sandbox has no network and cannot read a pinned snapshot
+    alternate = {**task, "routing": {**task["routing"], "paid_provider": "claude"}}
+    route = estate_router.resolve_route(alternate, record_decision=False)
+    selected = route.get("route") or {}
+    entry = next((h for h in route.get("hosts_checked", []) if h.get("host_id") == host), {})
+    if (selected.get("host") != host or selected.get("executor") != "none"
+            or "claude-write" not in (entry.get("qualified_executors") or [])
+            or not estate_router.provider_allows_dispatch("claude").get("allowed")):
+        return None
+    return alternate
+
+
 def _assess(frontier, run, record):
     """Side-effect-free feasibility verdict for one candidate.
 
@@ -1097,6 +1115,11 @@ def _assess(frontier, run, record):
         # The provider-stated window is the same condition seen before any call
         # fails: a read-only card may fail over to GLM on it, a write waits.
         window = None if write else _usage_block(provider, write)
+        out_of_usage = (health.get("state") == "quota_exhausted" and not health.get("allowed")) or _usage_block(provider, write)
+        if write and provider == "codex" and out_of_usage:
+            alternate_task = _claude_write_fallback(task, meta, host)
+            if alternate_task is not None:
+                task, provider, health = alternate_task, "claude", {"allowed": True}
         if not health.get("allowed") or window:
             # Verified Codex usage-limit failover goes through the existing
             # explicit-provider router, retaining scope. No launcher or
@@ -1393,7 +1416,7 @@ def _wip_shipment(item, execution, meta):
     if meta.get("protected_gate") or meta.get("blocked_by"):
         return False, "protected_wait"
     finalization = _json_record(execution.finalization_json)
-    write = execution.executor == "codex-write" or execution.lease_id is not None
+    write = execution.executor in estate_write_lane.WRITE_EXECUTORS or execution.lease_id is not None
     head = finalization.get("commit_sha")
     if write and (execution.worktree_resolution != "finalized" or not merge_evaluator._sha(head)):
         return False, "finalization"
@@ -1445,7 +1468,7 @@ def _update_wip_stage(item, execution, meta):
     if item.requires_review:
         review_meta["verification_route"] = "INDEPENDENT"
     accepted, shipping_stage = _wip_shipment(item, execution, meta)
-    wrote = execution.executor == "codex-write" or execution.lease_id is not None
+    wrote = execution.executor in estate_write_lane.WRITE_EXECUTORS or execution.lease_id is not None
     stages = evidence_stages({"lifecycle_state": execution.lifecycle_state}, result, {"delivered": accepted},
                              review_meta, author_provider=execution.provider,
                              finalization=({**finalization, "finalized": execution.worktree_resolution == "finalized"}
@@ -2801,7 +2824,8 @@ def _close_unstarted_write(db, child, result, *, fenced=False):
     if db.get(EstateExecution, child.execution_id, populate_existing=True) is None:
         lease = child.context["lease"]
         db.add(EstateExecution(
-            id=child.execution_id, executor="codex-write", provider=child.context["dispatch_provider"],
+            id=child.execution_id, executor=f"{child.context['dispatch_provider']}-write",
+            provider=child.context["dispatch_provider"],
             repo_id=child.repo_id, host_id=lease["host_id"], lease_id=lease["lease_id"],
             objective=child.context["task_ref"], lifecycle_state="interrupted" if fenced else "failed",
             worktree_resolution="not_started", finished_at=utcnow_naive(), result_json=json.dumps(result)))
@@ -3023,8 +3047,9 @@ def _dispatch_parallel(db, run, execution_id, task, meta, host, judge_id, fix):
 
 
 def _submit_write(run, execution_id, task, host):
+    provider = task["routing"].get("paid_provider")
     return estate_router.execute_write_via_worker(
-        task["objective"], repo_id=task["repo"], host_id=host,
+        task["objective"], repo_id=task["repo"], host_id=host, **({"provider": provider} if provider == "claude" else {}),
         execution_id=execution_id, admission_guard=_admission_guard(run.id), wait_timeout=0,
         deadline_at=run.started_at + timedelta(seconds=run.budgets["max_seconds"]),
         timeout=max(1, min(1800, run.budgets["max_seconds"] -

@@ -1061,6 +1061,78 @@ def test_serial_run_skips_codex_write_while_window_spent(db, frontier, monkeypat
     assert skips == {write["ref"]: "provider_usage_window"}
 
 
+def _claude_write_route(monkeypatch, *, qualified=True, host=LAB):
+    def route(task, **kwargs):
+        claude = task["routing"].get("paid_provider") == "claude"
+        return {"route": {"executor": "none", "host": host if claude else LAB, "model_alias": "code-strong"},
+                "hosts_checked": [{"host_id": LAB, "qualified_executors": [
+                    "codex", "codex-write", "claude", *(["claude-write"] if qualified else [])]}]}
+
+    monkeypatch.setattr(estate_router, "resolve_route", route)
+
+
+def test_write_moves_to_the_claude_lane_while_codex_is_out_of_usage(db, frontier, monkeypatch):
+    add, _ = frontier
+    add(write=True)
+    worker = write_setup(db, monkeypatch)
+    _spent_codex_window(monkeypatch)
+    _claude_write_route(monkeypatch)
+    units = []
+    monkeypatch.setattr(rt, "delegation_preflight", lambda batch: (units.extend(batch), {"ok": True})[1])
+    result = rt.advance(db, activate(db))
+    assert units[0]["paid_provider"] == "claude" and units[0]["requires_repo_write"] is True
+    assert result["checkpoint"]["dispatch_provider"] == "claude"
+    row = db.get(EstateExecution, result["checkpoint"]["in_flight_execution_id"])
+    assert (row.executor, row.provider) == ("claude-write", "claude")
+    start, = [payload for _host, verb, payload in worker.calls if verb == "start"]
+    assert start["kind"] == "claude-write" and start["lease"]["lease_id"] == row.lease_id
+
+
+@pytest.mark.parametrize("case, blocker", [
+    ("not_qualified", "provider_usage_window"), ("other_host", "provider_usage_window"),
+    ("claude_blocked", "provider_usage_window"), ("requires_web", "provider_usage_window"),
+    ("requires_zotero_read", "provider_usage_window"), ("codex_auth_failed", "provider_unavailable")])
+def test_the_claude_write_fallback_fails_closed(db, frontier, monkeypatch, case, blocker):
+    add, _ = frontier
+    card = add(write=True, **({case: True} if case.startswith("requires_") else {}))
+    if case != "codex_auth_failed":
+        _spent_codex_window(monkeypatch)
+    _claude_write_route(monkeypatch, qualified=case != "not_qualified", host="elsewhere" if case == "other_host" else LAB)
+    monkeypatch.setattr(rt, "_capability_blocker", lambda *args: None)
+    monkeypatch.setattr(estate_router, "provider_allows_dispatch", lambda provider, **kwargs: {
+        "allowed": not (case == "claude_blocked" and provider == "claude"
+                        or case == "codex_auth_failed" and provider == "codex"),
+        "state": "auth_failed" if case == "codex_auth_failed" and provider == "codex" else "ok"})
+    verdict = rt._assess(rt.refresh_frontier(["odysseus"]), db.get(LazyUsageRun, activate(db)), card)
+    assert verdict["ok"] is False and verdict["blocker"] == blocker
+
+
+@pytest.mark.parametrize("allowed, provider", [(False, "claude"), (True, "codex")])
+def test_a_passed_codex_reset_returns_writes_to_codex(db, frontier, monkeypatch, allowed, provider):
+    add, _ = frontier
+    card = add(write=True)
+    _claude_write_route(monkeypatch)
+    monkeypatch.setattr(rt, "_usage_block", lambda *args: None)
+    monkeypatch.setattr(estate_router, "provider_allows_dispatch", lambda name, **kwargs: {
+        "allowed": allowed or name != "codex", "state": "quota_exhausted" if name == "codex" else "ok"})
+    verdict = rt._assess(rt.refresh_frontier(["odysseus"]), db.get(LazyUsageRun, activate(db)), card)
+    assert verdict["ok"] is True and verdict["provider"] == provider
+
+
+@pytest.mark.parametrize("reviewer, reason, binds", [
+    ("glm-5.3", "Codex 5-hour window spent; reset 04:44Z", True), ("glm-5.3", None, False), ("glm-5.3", "  ", False),
+    ("glm-4.7-flash", "Codex window spent", False), ("claude-opus-5-6", "Codex window spent", False)])
+def test_not_yet_binds_to_glm_only_when_the_record_says_why_sol_was_unavailable(
+        db, frontier, monkeypatch, pending_increment, reviewer, reason, binds):
+    add, _ = frontier
+    pending_increment["review_evidence"][0].update(reviewer_provider=reviewer, sol_unavailable=reason)
+    ref = add(write=True, **pending_increment)["ref"]
+    run_id = activate(db)
+    record_pending_delivery(db, run_id, ref)
+    meta, _body = rt._contract(rt.refresh_frontier(["odysseus"]), {"ref": ref})
+    assert bool(rt._acceptance_increment(db.get(LazyUsageRun, run_id), ref, meta)) is binds
+
+
 def test_read_only_fails_over_to_glm_when_window_spent(db, frontier, monkeypatch):
     add, _ = frontier
     add()
