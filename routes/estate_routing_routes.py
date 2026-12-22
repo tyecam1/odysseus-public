@@ -415,7 +415,7 @@ def setup_estate_routing_routes() -> APIRouter:
         `/api/estate/park/status` already closed for park leases."""
         _scope_owner(request, {"estate:read", "estate:execute"})
         from src.estate_router import active_logical_sessions
-        return {"active_sessions": _route_call(active_logical_sessions)}
+        return _route_call(active_logical_sessions)
 
     @router.get("/park/status")
     async def park_status(request: Request):
