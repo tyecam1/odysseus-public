@@ -866,6 +866,31 @@ def _reopen_owner_approval(run, task_ref, meta, body, revision):
                                   "next_action": "owner records approval for the current card revision"}])
 
 
+# Outcomes of a write that ended without a commit and without work left in its worktree.
+STOPPED_FOLLOW_UP = frozenset({"no_change", "failed", "quota_parked", "interrupted"})
+
+
+def _restore_lost_delivery(run, task_ref, meta):
+    """A follow-up that failed used to replace the ledger entry of the delivery it belonged to. Put that delivery back
+    when the stored record of the execution the card's decision names proves it: same task, finalised, same commit."""
+    from sqlalchemy.orm import object_session
+    ledger = run.checkpoint.get("ledger") or {}
+    entry, decision = ledger.get(task_ref) or {}, meta.get("acceptance_decision") if meta else None
+    if (entry.get("delivery_sha") or entry.get("outcome") not in STOPPED_FOLLOW_UP or not isinstance(decision, dict)
+            or decision.get("outcome") != "not_yet" or not merge_evaluator._text(decision.get("execution_id"))
+            or decision["execution_id"] == entry.get("execution_id")):
+        return
+    stored = _execution_finalization(run, decision["execution_id"]) or {}
+    if stored.get("committed") is not True or stored.get("commit_sha") != decision.get("commit_sha"):
+        return
+    row = object_session(run).get(EstateExecution, decision["execution_id"])
+    if portfolio.parse_ref(task_ref)[2] not in (row.objective or ""):
+        return
+    _checkpoint(run, ledger={**ledger, task_ref: {
+        **entry, "execution_id": row.id, "delivery_sha": stored["commit_sha"], "author_provider": row.provider,
+        "stopped_execution_id": entry.get("execution_id")}})
+
+
 def _resolve_met_debts(run, task_ref, frontier):
     """Drop debts whose own condition is now met by the owner card (approval, review evidence)."""
     key = _task_key(task_ref)
@@ -1183,6 +1208,10 @@ def _assess(frontier, run, record, *, snapshot=None):
     increment = _acceptance_increment(run, record["ref"], meta, revision, body=body)
     if increment is not None:
         verdict["scope"]["allowed"] = increment["next_step_paths"]
+    elif write and isinstance(meta.get("acceptance_decision"), dict) and meta["acceptance_decision"].get("outcome") == "not_yet":
+        # The card asks for one next step of a delivery this run cannot tie it to. The whole card would repeat that
+        # delivery, so it waits until the decision names the current one.
+        return {**verdict, "blocker": "next_step_not_bound"}
     task, write = _task(record, meta, body, kind, increment=increment)
     explicit_provider = None
     if (_concurrency(run) > 1 and kind == "evidence" and not write
@@ -1706,6 +1735,10 @@ def _wip_denial(run, reason):
 
 
 def _choose(frontier, run, plan=None):
+    for task_ref, entry in list((run.checkpoint.get("ledger") or {}).items()):
+        if entry.get("outcome") in STOPPED_FOLLOW_UP and not entry.get("delivery_sha"):
+            meta, _ = _card_snapshot({"task_ref": task_ref, "repo_id": task_ref.split(":", 1)[0]}, frontier)
+            _restore_lost_delivery(run, task_ref, meta)
     # Re-read owner outcomes even for tasks that no longer need dispatch.
     # Absence alone never resolves debt; the done card must be read explicitly.
     for task_ref in dict.fromkeys(d.get("task_ref") for d in run.checkpoint.get("owed_reviews", [])):
@@ -2911,7 +2944,7 @@ def _observe(db, run, child_id=None):
     prior = (run.checkpoint.get("ledger") or {}).get(task_ref) or {}
     _ledger_put(run, task_ref, revision, kind, outcome, execution_id, delivery_sha=commit_sha,
                 author=base["author_provider"], context=cp)
-    if outcome == "no_change" and prior.get("delivery_sha"):
+    if outcome in STOPPED_FOLLOW_UP and not commit_sha and prior.get("delivery_sha"):
         # A follow-up that stopped leaves the delivery it belongs to as the current one. Without that binding, the
         # next card edit would dispatch the whole card again instead of its next step.
         kept = {k: prior[k] for k in ("execution_id", "delivery_sha", "author_provider", "run_id", "fix_round")
