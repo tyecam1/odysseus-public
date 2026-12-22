@@ -25,6 +25,7 @@ requires_web: true
 verification_route: V2_HUMAN_VERIFIED
 risk_level: medium
 approval_required: true
+owner_gate_class: credential
 source_traceability_required: true
 repo: tyecam1/odysseus
 branch: claude/scholar-finding-retrieval-20261001
