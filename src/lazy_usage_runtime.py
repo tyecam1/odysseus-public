@@ -885,6 +885,9 @@ def _resolve_met_debts(run, task_ref, frontier):
     # The stored finalisation settles which case this is; nothing here is inferred from the card.
     entry = (run.checkpoint.get("ledger") or {}).get(task_ref) or {}
     stopped = entry.get("execution_id") if entry.get("outcome") == "unverified" else None
+    decision = meta.get("acceptance_decision") if meta else None
+    if stopped and isinstance(decision, dict) and decision.get("execution_id") not in (None, stopped):
+        stopped = None                    # it was a follow-up and its delivery's binding is already lost: stay blocked
     if stopped and (_execution_finalization(run, stopped) or {}).get("committed") is not False:
         stopped = None
     if stopped:
@@ -895,7 +898,8 @@ def _resolve_met_debts(run, task_ref, frontier):
                 and debt.get("commit_sha") == increment["commit_sha"])
 
     verified_now = any(_task_key(d.get("task_ref") or "?:?") == key and _debt_gate(d) == "verification"
-                       and not decided(d) and _verification_recorded(meta, d.get("commit_sha"))
+                       and not decided(d) and not (stopped and d.get("execution_id") == stopped)
+                       and _verification_recorded(meta, d.get("commit_sha"))
                        and not _settled_after(run, key, d)
                        for d in owed)
     for debt in owed:
@@ -2890,8 +2894,17 @@ def _observe(db, run, child_id=None):
         commit_sha = finalization.get("commit_sha")
     if commit_sha and cp["repo_id"] in fix_rounds.REPOS:
         _request_merge_evaluation(run, "delivery:" + execution_id)
+    prior = (run.checkpoint.get("ledger") or {}).get(task_ref) or {}
     _ledger_put(run, task_ref, revision, kind, outcome, execution_id, delivery_sha=commit_sha,
                 author=base["author_provider"], context=cp)
+    if outcome == "no_change" and prior.get("delivery_sha"):
+        # A follow-up that stopped leaves the delivery it belongs to as the current one. Without that binding, the
+        # next card edit would dispatch the whole card again instead of its next step.
+        kept = {k: prior[k] for k in ("execution_id", "delivery_sha", "author_provider", "run_id", "fix_round")
+                if k in prior}
+        ledger = run.checkpoint["ledger"]
+        _checkpoint(run, ledger={**ledger, task_ref: {**ledger[task_ref], **kept,
+                                                      "stopped_execution_id": execution_id}})
     if item is not None and item.execution_id == execution_id:
         _update_wip_stage(item, execution, card)
     stages_map = dict(run.checkpoint.get("stages") or {})
