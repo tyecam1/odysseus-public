@@ -3,7 +3,7 @@ artifact_type: agent-task
 task_schema: agent-task/v2
 task_id: 2026-11-09-autonomous-blocker-reconciliation-and-opus-escalation
 title: "Resolve legacy blockers autonomously and qualify bounded Opus-medium adjudication"
-status: ready
+status: "done"
 priority: high
 task_type: orchestration-reliability
 created_by: operator-directed-chatgpt
@@ -39,6 +39,10 @@ verification_evidence:
     commit_sha: "22bd60b1d83a35e0b9fdadc8389efa6376b3afe0"
     ref: "lab suite at exactly this lab delivery commit (execution 7c1b10ba, run 275a0973; published tree-identical as PR #388 head 9faa27f4): 11239 passed, 47 skipped, 5 xfailed, exit 0. After the update from dev with #389, the merged head a1cae898 (tree-identical to lab ab4aafd5): 11240 passed, exit 0; merged as cd5f81fa."
     verified_by: "controller (claude-opus-5-5), 2026-12-10: full pytest suite on the lab in a throwaway worktree at exactly this commit"
+  - result: "pass"
+    commit_sha: "22f6a5f610d23b485738d501f1e3854f1fd1cd44"
+    ref: "lab run_suite_sharded for odysseus#454, whose head is this commit, merged onto dev: 11536 passed, 0 failed, secret scan clean"
+    verified_by: "controller (claude-opus-5-6 session), 2026-12-22"
 review_evidence:
   - verdict: "approve"
     reviewer_provider: "claude-opus-5-5"
@@ -56,15 +60,24 @@ review_evidence:
     execution_id: "7c1b10ba-495e-4f55-92f8-6368fa6140ae"
     verdict: "NOT_YET"
     summary: "Opus acceptance decision 2026-12-22. NOT YET. The requeue mechanism is delivered and in use. The six-case verification, one completed and closed blocked task, and a current Opus route status remain."
-acceptance_decision:
-  outcome: "not_yet"
-  execution_id: "7c1b10ba-495e-4f55-92f8-6368fa6140ae"
-  commit_sha: "22bd60b1d83a35e0b9fdadc8389efa6376b3afe0"
-  review_ref: "sol-pr388-9faa27f4-20261210"
-  judge_ref: "opus-acceptance-autonomous-blocker-20261222"
-  next_step: "Use only repository files and local git history. Add a dated section to the reconciliation record at the current HEAD. (1) Re-verify six cases: the route-skill placeholder (its successor 2026-07-28-route-skill-and-registry-v2 is in done/ and names it in supersedes), the MarkItDown pilot, the repo-intelligence bake-off, the remote-compute dispatch guard, schedule attestation, and one convergence-dependent card. For each give the claimed blocker, evidence path and commit, classification, and next recheck event. (2) Name the tests in tests/test_lazy_usage_runtime.py that keep a protected gate closed. (3) Search git history for one card that was blocked, then delivered by a commit, then closed with acceptance evidence. Record it only if all three are shown; otherwise state that the criterion is open. (4) Replace the 'Opus unqualified' statement with what repository evidence shows, citing paths. (5) Correct the counts. Do not edit or move any card. Mark anything that needs GitHub, the lab or another repository as not checked. Record the model used."
-  next_step_paths:
-    - "automation/review/blocker-reconciliation/2026-11-09-odysseus-blocked-cards.md"
+  - ref: "sol-pr454-22f6a5f6-20261222"
+    reviewer_provider: "gpt-6.2-sol"
+    commit_sha: "22f6a5f610d23b485738d501f1e3854f1fd1cd44"
+    execution_id: "b94d4fa8-9900-4823-b110-4cb7ecf88f48"
+    verdict: "APPROVE"
+    summary: "Sol on PR #454: approves the six cases; one P2 on a provisional classification, one P3 on missing paths. Sol's model wrote the delivery, so this approval is not independent."
+  - ref: "opus-acceptance-blocker-20261222b"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "22f6a5f610d23b485738d501f1e3854f1fd1cd44"
+    execution_id: "b94d4fa8-9900-4823-b110-4cb7ecf88f48"
+    verdict: "approve"
+    summary: "ACCEPT, effective only in the change that also accepts C3 and retires the placeholder. The Opus criterion is met by its second branch, an explicit route gap, not by a qualified route. The remaining backlog stays with its existing queues."
+acceptance_evidence:
+  - accepted_by: "Opus (claude-opus-5-6), 2026-12-22, under AGENTS.md Decision authority"
+    execution_id: "b94d4fa8-9900-4823-b110-4cb7ecf88f48"
+    commit_sha: "22f6a5f610d23b485738d501f1e3854f1fd1cd44"
+    merge_sha: "572d59b08fae1e15c527bd231b5e3535b3c71c47"
+    ref: "PRs #388 (cd5f81fa) and #454 (572d59b0). Six cases checked against dev by Opus; gpt-6.2-sol wrote #454, so its own approval is not independent. Pipeline C3 went from blocked (4aaaec27) to delivered (b44acea5) and is accepted in this change, which also retires the route-skill placeholder. Counts: delivered 1; superseded 1; pending external 1 of the six rechecked; human-only 3 in the November sample, not rechecked; unqualified route 1. The Opus medium-effort route stays unqualified: it needs a governed receipt showing host, effort, served model and usage."
 ---
 
 ## Current increment (2026-12-10): a NOT YET acceptance re-queues its next step (finding N)

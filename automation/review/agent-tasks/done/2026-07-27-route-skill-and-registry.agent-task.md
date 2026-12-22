@@ -3,7 +3,7 @@ artifact_type: agent-task
 task_schema: agent-task/v1
 task_id: 2026-07-27-route-skill-and-registry
 title: "PR-3 (blocked): /route skill under .agents/skills/route/ — awaits PR-1 and PR-2"
-status: blocked
+status: "superseded"
 priority: medium
 task_type: orchestration
 created_by: fable-claude
@@ -48,6 +48,9 @@ linked_pr: ""
 supersedes: []
 duplicates: []
 notes: "Sol E2 amendment: genuinely blocked, scope-empty placeholder. Blocking conditions: (1) PR-1 #433 merged (gate + dual-agreement docs exist on main); (2) PR-2 merged (implementation lint class exists). On both landing, a fresh superseding V2_HUMAN_VERIFIED packet is created and this one is superseded. Design constraints for the successor: skill lives at .agents/skills/route/ as an UNREGISTERED utility skill per registry conventions (registry forbids registered-utility entries; dispatchable:false is inventory-only); any slash command is a thin wrapper; free-text input can never authorise mutation; fail closed on unknown task types, executors, authority or invocation surfaces."
+acceptance_evidence:
+  - accepted_by: "Opus (claude-opus-5-6), 2026-12-22, under AGENTS.md Decision authority"
+    ref: "Superseded, not delivered. This scope-empty placeholder waited for obsidian-PhD PRs #433 and #434. Its successor, 2026-07-28-route-skill-and-registry-v2, has status done, lists this card in supersedes, and records both pull requests as merged on 2026-07-28. No work was done under this card. Retired by Opus (claude-opus-5-6) on 2026-12-22 under AGENTS.md Decision authority. The obsidian-PhD pull requests were not re-read for this decision."
 ---
 # PR-3 (blocked): /route skill and registry disposition
 
