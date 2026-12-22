@@ -8,7 +8,7 @@ available, and approved the change. That covers unattended use of the existing C
 ## What changes
 
 - **When it runs.** `/lazyUsage` moves a write here only when the provider's own live usage reading says that Codex is out of
-  usage. A recorded Codex failure is not enough, because it is parsed from a transcript that can quote a card or a file.
+  usage, or too close to its limit to start a write. A recorded Codex failure is not enough, because it is parsed from a transcript that can quote a card or a file.
   A card that needs the web, an MCP server, a local model, the GPU or a pinned Zotero snapshot still waits for Codex. A caller who may already
   start a leased write can also name `claude` explicitly, under the same lease, qualification and worktree checks.
 - **What it reuses.** The same card scope, lease, tracked runner unit, clean-worktree checks before the start, scope
@@ -28,8 +28,9 @@ The Claude Code CLI and the kernel enforce the boundary, not the prompt (`_claud
 | Shell commands write elsewhere | The sandbox lets commands write only the worktree and the CLI's own temporary directory |
 | Shell commands reach the network, the backend or the tailnet | The sandbox gives commands no network and their own loopback |
 | Shell commands read credentials, the live checkout, its data or other processes' files | The home, shared temporary, runtime and data directories are hidden, except the worktree, its git data, the test environment and this call's own temporary directory |
+| The worktree's `.git` pointer is replaced | Every worktree verification reads the pointer as a file and refuses it before git runs there |
 | The writer commits, or plants a git hook | The shared git directory and the worktree's `.git` file are read-only to commands and denied to the file tools |
-| The writer plants a repository whose filters run when git later reads the worktree unsandboxed | The finaliser deletes nested git data before git reads the tree, for either writer, and records it as a scope violation |
+| The writer plants a repository whose filters run when git later reads the worktree unsandboxed | For either writer, the finaliser deletes nested git data and refuses a repository without a `.git` name, before anything is staged, and records a scope violation that a retry keeps |
 | The sandbox is missing or a command opts out | The CLI refuses to start without the sandbox and ignores opt-out requests; the lane is unavailable without `bwrap`, `socat` and the probed CLI version |
 | The lane is withdrawn | The worker checks its own host's registry entry before each start |
 | Backend secrets in the environment | The writer gets a closed list of variables |
@@ -58,6 +59,10 @@ A scratch linked worktree and a script that tried each escape:
 - Commands can read system files outside the hidden directories, and git history.
 - A command can create a repository inside the worktree. That is what the finaliser's clean-up is for.
 - A write that hits the usage limit part-way leaves a dirty worktree and the existing recovery debt, as a Codex one does.
+- The registered repositories have no submodules. The clean-up would delete the git pointer of an initialised one.
+- One write is bounded by 30 minutes, 200 turns and the CLI's own spend estimate (15 USD at API prices), not by the run's
+  token ceiling. Cache reads are metered at a tenth, above their price.
+- The task text and the writer's report are stored with the execution, as they are for Codex.
 - Claude's own remaining allowance is not read before a start; a limit is recorded from the CLI's answer.
 
 ## Rollback

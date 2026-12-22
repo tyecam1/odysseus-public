@@ -1264,6 +1264,8 @@ def _run_spooled(execution_id: str) -> int:
                     or (lease.get("expected_head_sha") and now_verified.get("head_sha") != lease["expected_head_sha"]):
                 raise WorkerError("authority_denied", "worktree changed between admission and runner start; "
                                                       "writer not run")
+            if kind == "claude-write" and not _qualified_here(kind):
+                raise WorkerError("executor_unavailable", "claude-write was withdrawn on this host; writer not run")
             if kind == "claude-write":
                 result = estate_router._execute_claude_write(
                     request.get("objective", ""), cwd=lease.get("worktree_path"),
@@ -1574,12 +1576,13 @@ def _literal(path_: str) -> str:
     return ":(literal)" + path_
 
 
-def _remove_nested_git(path: str) -> list[str]:
-    """Delete every `.git` entry below the worktree root and return their paths. The root's own pointer is never touched.
+def _remove_nested_git(path: str, record: Path) -> list[str]:
+    """Delete every `.git` entry below the worktree root and return their paths, including those `record` lists from an
+    interrupted attempt. The root's own pointer is never touched.
 
-    A fresh worktree has none, so any found here was left by the writer. The files around it stay, and the normal scope
+    A fresh worktree has none, so any found here was left by a writer. The files around it stay, and the normal scope
     rules then decide on them. One that cannot be removed stops the finalisation before git runs."""
-    found = []
+    found = [name for name in _json_read(record).get("removed", []) if isinstance(name, str)]
     for root, dirs, files in os.walk(path, onerror=_raise_walk_error):
         if ".git" not in dirs and ".git" not in files:
             continue
@@ -1588,12 +1591,20 @@ def _remove_nested_git(path: str) -> list[str]:
             continue
         entry = Path(root, ".git")
         found.append(entry.relative_to(path).as_posix())
+        _json_write(record, {"removed": sorted(set(found))})        # before the deletion, so a crash cannot lose it
         try:
             shutil.rmtree(entry) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
         except OSError as exc:
             raise WorkerError("authority_denied", f"nested git data could not be removed: {found[-1]}") from exc
         dirs[:] = [name for name in dirs if name != ".git"]
-    return found
+    return sorted(set(found))
+
+
+def _bare_repositories(path: str, untracked: list[str]) -> set[str]:
+    """Untracked directories laid out as a git repository without a `.git` name. Git would commit one as plain files and
+    then use its configuration for anyone who runs git inside it, so its files are refused like out-of-scope ones."""
+    return {parent for parent, _, name in (item.rpartition("/") for item in untracked) if parent and name == "HEAD"
+            and Path(path, parent, "objects").is_dir() and Path(path, parent, "refs").is_dir()}
 
 
 def _raise_walk_error(exc: OSError) -> None:
@@ -1657,7 +1668,7 @@ def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
 
     # Before git reads the tree: a repository planted inside it would be staged as a gitlink, and git then runs that
     # repository's own configured filters, outside the writer's sandbox.
-    planted = _remove_nested_git(path)
+    planted = _remove_nested_git(path, spool / "finalize" / "nested-git.json")
     for _round in range(4):
         proven = read_decision(commit_record)
         head = _head()
@@ -1666,6 +1677,7 @@ def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
                 return {"outcome": "finalized", "committed": True, "adopted": True,
                         "commit_sha": head, "parent_sha": proven.get("parent_sha"),
                         "dirty_paths": proven.get("dirty_paths", []),
+                        **({"scope_violations": proven["scope_violations"]} if "scope_violations" in proven else {}),
                         "push": _exact_commit_push(path, head, branch)}
             return _failure({"outcome": "authority_denied", "reason": "history moved after the recorded finalize commit"})
         if head != expected:
@@ -1677,9 +1689,11 @@ def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
         if status.returncode != 0:
             return _failure({"outcome": "authority_denied", "reason": "git status failed"})
         entries = _parse_status_z(status.stdout)
-        if scoped:
-            bad = [e for e in entries if any(_scope_violation(p_, allowed, denied)
-                                              for p_ in (e["path"], e["orig"]) if p_)]
+        stores = _bare_repositories(path, [e["path"] for e in entries if e["code"] == "??"])
+        if scoped or stores:
+            bad = [e for e in entries if any(
+                (scoped and _scope_violation(p_, allowed, denied)) or any(p_.startswith(store + "/") for store in stores)
+                for p_ in (e["path"], e["orig"]) if p_)]
             for entry in bad:
                 for p_ in (entry["path"], entry["orig"]):
                     if not p_:
@@ -1695,7 +1709,7 @@ def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
             if bad:
                 continue          # re-read the tree: only in-scope changes may remain
         dirty_paths = sorted({p_ for e in entries for p_ in (e["path"], e["orig"]) if p_})
-        extra = {"scope_violations": sorted({*violations, *planted})} if scoped or planted else {}
+        extra = {"scope_violations": sorted({*violations, *planted})} if scoped or planted or violations else {}
         if not dirty_paths:
             if _head() != expected or read_decision(commit_record) is not None:
                 # A concurrent same-execution attempt committed between our
@@ -1725,7 +1739,7 @@ def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
         if parent != expected:
             return _failure({"outcome": "finalize_ambiguous", "head": sha, "parent": parent, "trailer_matches": True})
         decide_once(commit_record, {"commit_sha": sha, "parent_sha": parent,
-                                    "dirty_paths": dirty_paths, "at": _utcnow()})
+                                    "dirty_paths": dirty_paths, "at": _utcnow(), **extra})
         return {"outcome": "finalized", "committed": True, "adopted": False, "commit_sha": sha,
                 "parent_sha": parent, "dirty_paths": dirty_paths, **extra,
                 "push": _exact_commit_push(path, sha, branch)}

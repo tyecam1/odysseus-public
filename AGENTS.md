@@ -76,9 +76,9 @@ steps 2 and 3. Model currency and review-only exceptions stay owned by `docs/aot
 
 **Usage-limit failover:** For a verified Codex quota/usage-limit response, do not
 park otherwise eligible work until reset. Apply the existing routing contract's
-"Codex usage-limit → GLM failover" section: writes move to the qualified
-`claude-write` lane and reviews to qualified GLM, with the same task scope and
-lease; if neither is available, continue independent deterministic/other qualified work and preserve the exact
+"Codex usage-limit → GLM failover" section: once the live usage
+reading confirms the limit, writes move to the qualified `claude-write` lane and
+reviews to qualified GLM, with the same task scope and lease; if neither is available, continue independent deterministic/other qualified work and preserve the exact
 review debt. Never treat an unmerged GLM candidate, launcher smoke test,
 alias name, or credential discovery as worker qualification.
 

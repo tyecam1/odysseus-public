@@ -1127,7 +1127,8 @@ def test_a_recorded_limit_without_a_live_reading_never_moves_a_write(db, frontie
 
 @pytest.mark.parametrize("reviewer, reason, binds", [
     ("glm-5.3", "Codex 5-hour window spent; reset 2026-12-22T04:44Z", True), ("glm-5.3", None, False),
-    ("glm-5.3", "busy", False), ("glm-4.7-flash", "Codex window spent; reset 2026-12-22T04:44Z", False),
+    ("glm-5.3", "busy", False), ("glm-5.3", "2026-12-22T04:44Z", False),
+    ("glm-5.3", "Codex window spent; reset 9999-99-99T99:99Z", False), ("glm-4.7-flash", "Codex window spent; reset 2026-12-22T04:44Z", False),
     ("claude-opus-5-6", "Codex window spent; reset 2026-12-22T04:44Z", False)])
 def test_not_yet_binds_to_glm_only_when_the_record_says_why_sol_was_unavailable(
         db, frontier, monkeypatch, pending_increment, reviewer, reason, binds):

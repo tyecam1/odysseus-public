@@ -110,7 +110,8 @@ def test_a_report_that_discusses_usage_limits_is_still_a_success(lane):
     ("You've hit your weekly limit \u00b7 resets Mon 12am", None, "quota_exhausted", "quota_exhausted"),
     ("Failed to authenticate", 401, "auth_failed", "auth_failed"),
     ("Too many requests", 429, "rate_limited", "rate_limited"),
-    ("SECRET-TASK-TEXT went wrong", 500, "nonzero_exit", "unknown")])
+    ("SECRET-TASK-TEXT went wrong", 500, "nonzero_exit", "unknown"),
+    ("SECRET-TASK-TEXT went wrong", {"odd": 1}, "nonzero_exit", "unknown")])
 def test_provider_failures_are_typed_and_never_quote_the_transcript(lane, text, status, code, state):
     lane.update(stdout=_response(is_error=True, result=text, api_error_status=status), returncode=1)
     result = _write(lane)
@@ -127,7 +128,7 @@ def test_a_stated_reset_time_is_kept(lane):
 
 @pytest.mark.parametrize("fields, code", [
     ({"modelUsage": {"claude-haiku-5-5": {"inputTokens": 1, "outputTokens": 1}}}, "model_mismatch"),
-    ({"modelUsage": {}}, "model_mismatch"), ({"result": "  "}, "bad_output"), ({"type": "other"}, "bad_output")])
+    ({"modelUsage": {}}, "model_mismatch"), ({"modelUsage": ["x"]}, "model_mismatch"), ({"result": "  "}, "bad_output"), ({"type": "other"}, "bad_output")])
 def test_an_unattested_or_empty_answer_is_not_a_success(lane, fields, code):
     lane["stdout"] = _response(**fields)
     result = _write(lane)
@@ -245,3 +246,65 @@ def test_an_unremovable_repository_stops_before_git_reads_the_tree(cfg, repo, mo
         estate_worker._finalize_logic("E1", _spool("E1"), _finalize_request(repo))
     assert refused.value.code == "authority_denied"
     assert _git(repo["wt"], "rev-parse", "HEAD") == repo["head"]
+
+
+def test_a_repository_without_a_git_name_is_not_committed(cfg, repo):  # noqa: F811
+    store = repo["wt"] / "src" / "store"
+    store.mkdir(parents=True)
+    _git(store, "init", "-q", "--bare", ".")
+    (repo["wt"] / "src" / "ok.py").write_text("x = 1\n")
+    done = estate_worker._finalize_logic("E1", _spool("E1"), _finalize_request(repo))
+    assert done["outcome"] == "finalized" and "src/store/HEAD" in done["scope_violations"]
+    assert _git(repo["wt"], "ls-tree", "-r", "--name-only", "HEAD").splitlines() == ["README", "src/ok.py"]
+
+
+def test_a_retry_keeps_the_scope_violation(cfg, repo):  # noqa: F811
+    (repo["wt"] / "src" / ".git").mkdir(parents=True)
+    (repo["wt"] / "src" / "ok.py").write_text("x = 1\n")
+    first = estate_worker._finalize_logic("E1", _spool("E1"), _finalize_request(repo))
+    retry = estate_worker._finalize_logic("E1", _spool("E1"), _finalize_request(repo))
+    assert retry["adopted"] is True and retry["scope_violations"] == first["scope_violations"] == ["src/.git"]
+
+
+def test_a_crash_after_the_clean_up_keeps_the_scope_violation(cfg, repo):  # noqa: F811
+    (repo["wt"] / "src" / ".git").mkdir(parents=True)
+    record = _spool("E1") / "finalize" / "nested-git.json"
+    assert estate_worker._remove_nested_git(str(repo["wt"]), record) == ["src/.git"]        # and then the process dies
+    (repo["wt"] / "src" / "ok.py").write_text("x = 1\n")
+    done = estate_worker._finalize_logic("E1", _spool("E1"), _finalize_request(repo))
+    assert done["scope_violations"] == ["src/.git"]
+
+
+@pytest.mark.parametrize("swap", ["other repository", "directory", "symlink", None])
+def test_a_replaced_git_pointer_is_refused_before_git_runs_there(cfg, repo, monkeypatch, swap):  # noqa: F811
+    from src import worktree_ops
+    pointer, evil = repo["wt"] / ".git", cfg["root"] / "evil"
+    monkeypatch.setattr(worktree_ops, "_resolve_registered_repo_path", lambda repo_id: str(repo["main"]))
+    original = pointer.read_text()
+    if swap:
+        subprocess.run(["git", "init", "-q", str(evil)], check=True)
+        pointer.unlink()
+    if swap == "other repository":
+        pointer.write_text(f"gitdir: {evil / '.git'}\n")
+    elif swap == "directory":
+        (evil / ".git").rename(pointer)
+    elif swap == "symlink":
+        (cfg["root"] / "pointer").write_text(original)
+        pointer.symlink_to(cfg["root"] / "pointer")
+    ran, real = [], worktree_ops._run_git
+    monkeypatch.setattr(worktree_ops, "_run_git", lambda args, *, cwd: (ran.append(str(cwd)), real(args, cwd=cwd))[1])
+    verdict = worktree_ops.verify_worktree("test-repo", str(repo["wt"]), "feat/x")
+    if swap is None:
+        assert verdict["ok"] is True
+    else:
+        assert verdict["ok"] is False and verdict["code"] == "git_pointer_changed"
+        assert str(repo["wt"]) not in ran
+
+
+def test_a_withdrawn_lane_does_not_start_an_admitted_writer(cfg, units, verified, qualified, monkeypatch):  # noqa: F811
+    _result("start", _claude_payload(cfg))
+    monkeypatch.setattr(estate_worker, "_qualified_here", lambda executor: False)
+    monkeypatch.setattr(estate_worker.estate_router, "_execute_claude_write", lambda *a, **k: pytest.fail("writer ran"))
+    units.enter("aoteru-run-E1.service")
+    estate_worker._run_spooled("E1")
+    assert json.loads((_spool("E1") / "state.json").read_text())["state"] == "failed"

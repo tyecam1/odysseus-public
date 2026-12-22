@@ -105,12 +105,16 @@ def sol_model(provider):
 
 
 def verifier_model(review):
-    """Sol, or standard GLM in its place when the record states why Sol was unavailable, with the time Codex gave
-    (AGENTS.md, Decision authority)."""
+    """Sol, or standard GLM in its place when `sol_unavailable` gives a reason and a real time, the reset that Codex
+    stated (AGENTS.md, Decision authority)."""
     provider = review.get("reviewer_provider")
-    return bool(sol_model(provider) or (
-        isinstance(provider, str) and re.fullmatch(r"glm-[0-9]+(?:\.[0-9]+)?", provider.lower())
-        and re.search(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", str(review.get("sol_unavailable") or ""))))
+    if sol_model(provider):
+        return True
+    reason, stamp = review.get("sol_unavailable"), None
+    if isinstance(reason, str):
+        stamp = re.search(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})", reason)
+    return bool(isinstance(provider, str) and re.fullmatch(r"glm-[0-9]+(?:\.[0-9]+)?", provider.lower())
+                and stamp and _stamp(stamp[0]) and re.search(r"[A-Za-z]{3}", reason.replace(stamp[0], "")))
 
 
 def evaluate(repo_id, pr, card, policy, *, now, family, residual_hook=False, redundant_review_id=None):

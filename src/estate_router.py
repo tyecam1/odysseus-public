@@ -2149,7 +2149,7 @@ def _claude_write_available() -> tuple[bool, str]:
         return False, "missing: " + ", ".join(missing)
     try:
         shown = subprocess.run([str(launcher), "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                               timeout=10).stdout
+                               timeout=10, env={"HOME": str(Path.home()), "PATH": _claude_write_path()}).stdout
     except (OSError, subprocess.SubprocessError):
         shown = ""
     version = re.match(r"(\d+)\.(\d+)\.(\d+)\b", shown.strip())
@@ -2184,6 +2184,21 @@ def _claude_write_settings(worktree: Path, git_dir: Path, scratch: Path) -> dict
     }
 
 
+def _remove_stale_scratch(older_than: float = 86400.0) -> None:
+    """Delete this user's own writer directories that a cancelled call could not remove (no write runs for a day)."""
+    import os
+    import shutil
+    import time
+    for place in Path("/tmp").glob("aoteru-write-*"):
+        try:
+            found = place.lstat()
+            if place.is_symlink() or found.st_uid != os.getuid() or time.time() - found.st_mtime < older_than:
+                continue
+            shutil.rmtree(place, ignore_errors=True)
+        except OSError:
+            continue
+
+
 def _claude_write_failure(text: str, status=None) -> tuple[str, str]:
     """(error_code, bounded message) from the CLI's own error text. Never repeats that text: it can quote the task."""
     limit = re.search(r"hit your [\w' -]{0,40}limit|usage limit|quota (?:exhausted|exceeded)", text, re.I)
@@ -2193,6 +2208,7 @@ def _claude_write_failure(text: str, status=None) -> tuple[str, str]:
         if stamp and ":" not in stamp:
             stamp = stamp[:-2] + ":00" + stamp[-2:]
         return "quota_exhausted", "claude CLI reports a usage limit" + (f"; try again at {stamp}" if stamp else "")
+    status = status if type(status) is int else None
     if status in {401, 403} or re.search(r"oauth|failed to authenticate|not logged in|login required|unauthorized", text, re.I):
         return "auth_failed", "claude CLI could not authenticate"
     if status == 429 or re.search(r"rate.limit|too many requests", text, re.I):
@@ -2234,6 +2250,7 @@ def _execute_claude_write(objective: str, *, cwd: str, timeout: float = 1800.0,
         launcher, worktree = _claude_launcher_path(), Path(cwd).resolve(strict=True)
         git_dir = subprocess.run(["git", "-C", str(worktree), "rev-parse", "--path-format=absolute", "--git-common-dir"],
                                  capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+        _remove_stale_scratch()
         scratch = Path(tempfile.mkdtemp(prefix="aoteru-write-", dir="/tmp"))     # short: tests open sockets below it
         # A closed environment: the backend's own variables (database, tokens) never reach the writer.
         env = {key: os.environ[key] for key in ("LANG", "LC_ALL", "USER", "LOGNAME", "TZ") if os.environ.get(key)}
@@ -2250,7 +2267,7 @@ def _execute_claude_write(objective: str, *, cwd: str, timeout: float = 1800.0,
             [str(launcher), "--print", "--output-format", "json", "--model", model, "--effort", "high",
              "--permission-mode", "acceptEdits", "--tools", "Read,Edit,Write,Glob,Grep,Bash",
              "--setting-sources", "user", "--settings", json.dumps(_claude_write_settings(worktree, Path(git_dir), scratch)),
-             "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--max-turns", "200",
+             "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--max-turns", "200", "--max-budget-usd", "15",
              "--append-system-prompt", _CLAUDE_WRITE_BRIEF],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, start_new_session=True, cwd=str(worktree), env=env,
@@ -2278,7 +2295,9 @@ def _execute_claude_write(objective: str, *, cwd: str, timeout: float = 1800.0,
             if proc.returncode != 0:
                 return fail(*_claude_write_failure(stderr or ""))
             return fail("bad_output", "claude CLI returned an invalid result object")
-        usage = {name: counts for name, counts in (response.get("modelUsage") or {}).items() if isinstance(counts, dict)}
+        reported = response.get("modelUsage")
+        usage = {name: counts for name, counts in (reported if isinstance(reported, dict) else {}).items()
+                 if isinstance(counts, dict)}
 
         def total(key: str) -> int:
             return sum(counts[key] for counts in usage.values() if type(counts.get(key)) is int and counts[key] > 0)
@@ -2294,7 +2313,7 @@ def _execute_claude_write(objective: str, *, cwd: str, timeout: float = 1800.0,
         attested = [name for name in usage if model in name.lower()]
         if not attested:
             return fail("model_mismatch", f"claude result has no {model}-class model attestation",
-                        observed_models=[str(name)[:80] for name in list(usage)[:5]])
+                        observed_models=[re.sub(r"[^A-Za-z0-9._-]", "", name)[:60] for name in list(usage)[:5]])
         if not text.strip():
             return fail("bad_output", "claude CLI returned an empty report")
         result.update(ok=True, state="completed", output=text, concrete_model=attested[0],
