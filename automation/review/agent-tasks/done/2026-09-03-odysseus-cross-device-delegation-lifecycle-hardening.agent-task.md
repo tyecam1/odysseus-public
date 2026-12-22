@@ -3,7 +3,7 @@ artifact_type: agent-task
 task_schema: agent-task/v2
 task_id: 2026-09-03-odysseus-cross-device-delegation-lifecycle-hardening
 title: "Harden Odysseus cross-device delegation and execution observation"
-status: ready
+status: "done"
 priority: high
 task_type: implementation
 created_by: gpt-5.6-sol
@@ -66,6 +66,30 @@ operator_decision_path: ""
 supersedes: []
 duplicates: []
 notes: "Do not solve this by extending timeouts, adding another task queue, or making Claude Remote Control authoritative for work state. PR #33 admission control is not currently shown defective: the four observed paid executions were sequential and non-overlapping. The defect is the operational ability to use a dispatch command as a pseudo-poll, plus a monitor lifecycle that can remain unresolved after authoritative execution has terminated."
+verification_evidence:
+  - result: "pass"
+    commit_sha: "b63a0d61d2a032b279f41f7556f721fe4c49e740"
+    ref: "lab run_suite_sharded for odysseus#460, whose head is this commit, merged onto dev 26fd537f: 11556 passed, 0 failed, secret scan clean"
+    verified_by: "controller (claude-opus-5-6 session), 2026-12-22"
+review_evidence:
+  - ref: "sol-pr460-b63a0d61-20261222"
+    reviewer_provider: "gpt-6.2-sol"
+    commit_sha: "b63a0d61d2a032b279f41f7556f721fe4c49e740"
+    execution_id: "ea360341-e1e1-4005-a880-b8192bab2f6a"
+    verdict: "CHANGES_REQUIRED"
+    summary: "Sol on PR #460: two P1 (a working session could be ended after 30 silent minutes; one owner could end another owner's session by reading), two P2 on test timestamps and the README, one P3."
+  - ref: "opus-acceptance-cross-device-20261222"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "b63a0d61d2a032b279f41f7556f721fe4c49e740"
+    execution_id: "ea360341-e1e1-4005-a880-b8192bab2f6a"
+    verdict: "approve"
+    summary: "ACCEPT. Both P1 rejected against the code: nothing writes active sessions with a session id today, sessions have no owner column, and executions are untouched. The live run was not performed; the 22 December plan does not require it."
+acceptance_evidence:
+  - accepted_by: "Opus (claude-opus-5-6), 2026-12-22, under AGENTS.md Decision authority"
+    execution_id: "ea360341-e1e1-4005-a880-b8192bab2f6a"
+    commit_sha: "b63a0d61d2a032b279f41f7556f721fe4c49e740"
+    merge_sha: "80a4814cf88af7a1c8ead56af7d13778b16c4b42"
+    ref: "PR #460. Refused, held, disconnected and silent sessions now end explicitly; the other criteria were met by earlier work and checked against its tests (u16, u18, u21, u40). Lab suite green. Writer: claude-sonnet-5-6, the first completed write of the Claude lane. The owner approved the card by phone on 2026-12-22 for the version that was dispatched. Follow-ups: a test with an old created_at and a fresh updated_at; the README should say that an unrecognised peer_state also becomes no_response."
 ---
 
 ## Plan (22 December 2026; replaces the 26 November draft; step 0 is to verify it against HEAD)
