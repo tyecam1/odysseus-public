@@ -1063,6 +1063,9 @@ def _recent_blocker(run, ref, revision, kind=None):
     if outcome in {"advisory_complete", "protected_handoff", "attempted_legacy",
                    "delivered"} and age < ADVISORY_REUSE_SECONDS:
         return "result_reusable"
+    if outcome == "no_change":
+        # The same card would stop the same way again. Whoever resolves what stopped it records that on the card.
+        return "stopped_without_change"
     if outcome in {"failed", "scope_violation", "finalize_failed"} and age < FAILURE_RETRY_SECONDS:
         return "failure_backoff"
     if outcome == "quota_parked" and not retry_due and (
@@ -2772,6 +2775,8 @@ def _observe(db, run, child_id=None):
     passed = stg["verification"]["status"] == "pass" and stg["execution"]["status"] == "succeeded" and not parked
     fin_failed = finalization is not None and not finalization.get("finalized")
     scope_failed = stg["verification"].get("basis") == "scope_violation"
+    # The writer stopped with a report and no commit: there is nothing to verify, review or accept.
+    unchanged = stg["verification"].get("basis") == "nothing_committed"
     _reconcile_review_debts(run, task_ref, verified=passed, acceptance=acceptance)
     task_terminal = str(acceptance.get("status", "")).lower() in TASK_TERMINAL
     if not passed and not acceptance["delivered"] and not task_terminal:
@@ -2786,7 +2791,7 @@ def _observe(db, run, child_id=None):
             "commit_sha": (finalization or {}).get("commit_sha")}
     new_debts = []
     review_open = stg["review"]["status"] in {"required", "not_independent"}
-    if (ran_ok and wrote and not fin_failed and not scope_failed and not task_terminal
+    if (ran_ok and wrote and not fin_failed and not scope_failed and not unchanged and not task_terminal
             and not acceptance["delivered"] and stg["verification"]["status"] != "pass"):
         new_debts.append({**base, "gate": "verification", "evidence_gap": True,
                           "next_action": "deterministically verify the existing finalised execution; "
@@ -2843,6 +2848,8 @@ def _observe(db, run, child_id=None):
     elif passed:
         outcome = ("awaiting_approval" if kind == "reconnaissance" and cp.get("dispatch_approval_required")
                    else "delivered_pending_acceptance" if wrote else "advisory_complete")
+    elif unchanged:
+        outcome = "no_change"
     elif stg["execution"]["status"] == "succeeded":
         outcome = "unverified"
     elif (stopping or child and started == "not_started") and any(marker in " ".join(str(v or "") for v in (
@@ -2861,7 +2868,7 @@ def _observe(db, run, child_id=None):
         if outcome == "interrupted":
             pass
         elif outcome in {"advisory_complete", "delivered_pending_acceptance", "awaiting_approval", "unverified",
-                         "accepted_unproven"}:
+                         "no_change", "accepted_unproven"}:
             # Executed but not accepted: not a failure. It only spends a no-delivery turn.
             _no_delivery(run)
         else:
