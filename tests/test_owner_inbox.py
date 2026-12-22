@@ -2453,6 +2453,29 @@ def test_a_multi_decision_with_a_failing_part_is_logged_failed_and_keeps_its_thr
     assert "mf" not in {m for _, m in rig.deleted}                   # one request is still open: the exchange stays
 
 
+@pytest.mark.parametrize("second_status,expected_out,expected_reply", [
+    ("stale", "stale", "Applied none. No longer waiting O1, O2."),
+    ("done", "applied:multi", "Applied O2. No longer waiting O1."),
+])
+def test_batch_audit_and_acknowledgement_distinguish_stale_actions(home, second_status, expected_out, expected_reply):
+    rig = Rig(home)
+    two_open(rig)
+
+    def apply(do, items, digest):
+        if items[do["item"]]["label"] == "O1" or second_status == "stale":
+            return "That is no longer waiting.", "stale"
+        return "Approved.", "done"
+
+    rig.apply = apply
+    rig.phone.say("approve O1-O2", T0 + 5 * 60, mid="batch")
+    rig.run(T0 + 6 * 60)
+
+    assert rig.saved()["log"][-1]["out"] == expected_out
+    evidence = [json.loads(line) for line in (home / "owner_messages.jsonl").read_text().splitlines()]
+    assert evidence[-1]["out"] == expected_out
+    assert rig.phone.sent[-1]["body"] == expected_reply
+
+
 def test_partial_batch_reply_names_every_label_before_the_reply_formats(home):
     rig = Rig(home)
     rig.candidates = multi(*(f"odysseus:ready/{n}.md" for n in range(8)))

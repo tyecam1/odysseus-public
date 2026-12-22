@@ -1405,15 +1405,24 @@ def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, appl
                     else:
                         failed.append(label)
                     ids.append(do["item"])
-                if failed:
-                    summary = f"Applied {', '.join(applied) or 'none'}. Failed to save {', '.join(failed)}."
+                if failed or stale:
+                    summary = f"Applied {', '.join(applied) or 'none'}."
+                    if failed:
+                        summary += f" Failed to save {', '.join(failed)}."
                     if stale:
                         summary += f" No longer waiting {', '.join(stale)}."
-                    say = f"{summary} {reply_formats()}"
+                    say = f"{summary} {reply_formats()}" if failed else summary
                 else:
                     say = multi["say"] or " ".join(notes)[:300]
+                out = None
+                if failed:
+                    out = "failed"
+                elif applied:
+                    out = "applied:multi"
+                elif stale:
+                    out = "stale"
                 result = {"say": say, "do": None, "item": ids[0] if ids else None, "items": ids,
-                          "out": ("failed" if failed else "applied:multi") if ids else None}
+                          "out": out}
             else:
                 result = interpret(text, view, now_ts, parse, msg_time=message["time"])
             if view is not state:

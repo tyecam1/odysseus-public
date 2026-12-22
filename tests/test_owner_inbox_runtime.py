@@ -1,9 +1,15 @@
 """The inbox wiring: what reaches the phone, the advisor floor, and that a confirmed approval is bound to the card's
 CURRENT scope and fingerprint, re-read from fresh facts at the moment of confirmation."""
-import pytest
+import json
+from types import SimpleNamespace
 
+import pytest
+import yaml
+
+from src import owner_advisor_approvals, owner_checklist
 from src import owner_inbox as ib, owner_inbox_runtime as glue, owner_ledger as ledger, lazy_usage_runtime as rt
 from tests.test_lazy_usage_runtime import db, frontier  # noqa: F401  (fixtures)
+from tests.test_owner_inbox import Phone, T0, fields, home, write_channel  # noqa: F401  (home fixture)
 
 OWNER = "operator"
 DENIES = ["**/.env", "**/secrets/**", "**/*credential*", "**/*token*", "**/*password*"]
@@ -67,6 +73,104 @@ def fresh_cache():
     glue._cache.update(at=0.0, value=None, owner=None)
     yield
     glue._cache.update(at=0.0, value=None, owner=None)
+
+
+@pytest.fixture
+def phone_cycle(home, monkeypatch):  # noqa: F811
+    phone = Phone()
+    channel_path = write_channel(home)
+    state_path = home / "inbox.json"
+    cycle = ib.cycle
+    now = T0
+
+    def offline_cycle(owner, **kwargs):
+        return cycle(owner, **kwargs, state_path=state_path, channel_path=channel_path, clock=lambda: now,
+                     transport={"send": phone.send, "fetch": phone.fetch})
+
+    monkeypatch.setattr(ib, "STATE_PATH", state_path)
+    monkeypatch.setattr(ib, "cycle", offline_cycle)
+    monkeypatch.setattr(glue, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(glue, "author", lambda candidate: fields())
+    monkeypatch.setattr(glue, "parse", lambda *args: pytest.fail("labelled approval required a model"))
+    monkeypatch.setattr(glue, "digest_facts_factory", lambda owner: lambda: {})
+    monkeypatch.setattr(glue, "_review_hook", lambda: None)
+    monkeypatch.setattr(owner_checklist, "run", lambda *args, **kwargs: "idle")
+
+    def run(minutes):
+        nonlocal now
+        now = T0 + minutes * 60
+        assert glue.run_cycle(OWNER) != "error"
+        return json.loads(state_path.read_text())
+
+    return phone, run
+
+
+def test_credential_debt_reaches_the_phone_and_needs_fresh_confirmation(db, frontier, monkeypatch, phone_cycle):  # noqa: F811
+    add, _ = frontier
+    record, meta = gated(add, owner_gate_class="credential", risk_level="medium", executor="claude_subscription")
+    owed = debt()
+    monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: [owed])
+    monkeypatch.setattr(glue, "ADVISOR_APPROVALS_READY", True)
+    monkeypatch.setattr(owner_advisor_approvals, "enabled", lambda: True)
+    monkeypatch.setattr(owner_advisor_approvals, "process", lambda *a, **k: pytest.fail("credential debt reached the advisor"))
+    ledger.record(db, owner=OWNER, kind="approval", task_ref="policy:advisor-approvals", task_id=ib.DELEGATION_TASK_ID,
+                  scope_sha256=ib.DELEGATION_SCOPE, actor="owner", via="phone-reply")
+    assert glue.advisor_floor(meta)
+    assert glue._scan(OWNER)[1] == []
+
+    phone, run = phone_cycle
+    run(0)
+    opened = run(31)
+    item, = opened["items"].values()
+    assert item["kind"] == "approval" and item["state"] == "open"
+    assert item["protected"] and item["label"] == "O1"
+    assert any(post["title"].startswith("Approve O1:") for post in phone.sent)
+
+    phone.say("approve O1", T0 + 32 * 60)
+    awaiting = run(33)
+    assert awaiting["echo"]["item"] == item["id"] and awaiting["echo"]["armed_at"] is not None
+    assert all(row["task_ref"] != record["ref"] for row in ledger.listing(db, OWNER))
+
+    phone.say("yes", T0 + 34 * 60)
+    confirmed = run(35)
+    assert confirmed["items"][item["id"]]["state"] == "answered"
+    approval, = [row for row in ledger.listing(db, OWNER) if row["task_ref"] == record["ref"]]
+    assert approval["kind"] == "approval" and approval["via"] == "phone-reply"
+    assert approval["owner_gate_class"] == "credential"
+    assert ("odysseus", "g", rt.approval_scope(meta), item["fp"], "credential") in ledger.approved_cards(db, OWNER)
+
+
+def test_a_valid_embedded_approval_withdraws_an_open_item_once(db, frontier, monkeypatch, phone_cycle):  # noqa: F811
+    add, _ = frontier
+    record, meta = gated(add, owner_gate_class="credential", risk_level="high")
+    owed = debt()
+    monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: [owed])
+    monkeypatch.setattr(glue, "ADVISOR_APPROVALS_READY", False)
+    phone, run = phone_cycle
+    run(0)
+    opened = run(31)
+    item, = opened["items"].values()
+    assert item["state"] == "open"
+
+    snapshot = rt.refresh_frontier(["odysseus"])
+    _, body = rt._contract(snapshot, record)
+    approval = {"status": "approved", "approved_by": OWNER, "approved_at": "2026-11-26T09:32:00Z",
+                "scope_sha256": rt.approval_scope(meta), "owner_gate_class": meta["owner_gate_class"],
+                "card_revision": rt.card_revision(meta, body)}
+    card_path = snapshot["roots"]["odysseus"] / rt.portfolio.LAYOUT["odysseus"][0] / "ready" / "g.md"
+    card_path.write_text("---\n" + yaml.safe_dump({**meta, "approval": approval}) + "---\n" + body, encoding="utf-8")
+    latest_meta, latest_body = rt._contract(snapshot, record)
+    assert rt._approval_valid(latest_meta, body=latest_body)
+    published = list(phone.sent)
+
+    settled = run(33)
+    assert settled["items"][item["id"]]["state"] == "withdrawn"
+    for minute in (35, 40):
+        later = run(minute)
+        assert later["items"] == settled["items"]
+        assert later["log"] == settled["log"] == []
+    assert phone.sent == published
+    assert ledger.listing(db, OWNER) == []
 
 
 def test_a_high_risk_approval_reaches_the_phone_and_the_delegation_question_does_not(db, frontier, monkeypatch):  # noqa: F811

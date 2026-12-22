@@ -134,13 +134,13 @@ def _fix_round_notices(db, owner):
                "title": f"{data['repo_id']} PR #{data['pull_request']} reached its fix-round limit"}
 
 
-def _scan(owner: str):
+def _scan(owner: str, *, fresh: bool = False):
     """(phone candidates, advisor targets), cached for GATHER_CACHE_SECONDS. A candidate is an owner-class decision; an
     advisor target is a floor-eligible approval nobody has decided yet while the owner's delegation is in force."""
     from core.database import SessionLocal
     from src import lazy_usage_runtime as rt
     now = time.monotonic()
-    if _cache["value"] is not None and _cache["owner"] == owner and now - _cache["at"] < GATHER_CACHE_SECONDS:
+    if not fresh and _cache["value"] is not None and _cache["owner"] == owner and now - _cache["at"] < GATHER_CACHE_SECONDS:
         return _cache["value"]
     with SessionLocal() as db:
         owed = rt.all_owed_reviews(db, owner)
@@ -198,9 +198,9 @@ def _scan(owner: str):
     return out, targets
 
 
-def gather(owner: str) -> list:
+def gather(owner: str, *, fresh: bool = False) -> list:
     """The owner-class decisions waiting right now, as inbox candidates (unranked)."""
-    return _scan(owner)[0]
+    return _scan(owner, fresh=fresh)[0]
 
 
 def void_stale_approvals(owner: str) -> list:
@@ -476,7 +476,8 @@ def _review_hook():
 
 
 def run_cycle(owner: str) -> str:
-    result = inbox.cycle(owner, gather=lambda: gather(owner), author=author, parse=parse, apply=apply_factory(owner),
+    # A card approved elsewhere must leave the phone queue before this cycle reads replies.
+    result = inbox.cycle(owner, gather=lambda: gather(owner, fresh=True), author=author, parse=parse, apply=apply_factory(owner),
                          digest_facts=digest_facts_factory(owner), review=_review_hook(), bind_reply_id=True)
     try:
         if ADVISOR_APPROVALS_READY:
