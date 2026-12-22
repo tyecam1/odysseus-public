@@ -452,32 +452,49 @@ def _reservoir(card, debts, pull_requests, ledger):
 
 def admit_candidates(candidates, inventory, warnings, pull_requests):
     """Apply citation, existing-card de-duplication and per-repository WIP gates."""
-    existing_ids = {c.meta.get("development_proposal_id") for c in inventory
-                    if _matches(PROPOSAL_ID, c.meta.get("development_proposal_id"))}
-    existing_ids.update(c.key for c in inventory if _matches(PROPOSAL_ID, c.key))
-    existing_children = {(c.repo, _task_key(c.meta.get("parent_task")), c.meta.get("development_kind"))
-                         for c in inventory if _matches(CODE, c.meta.get("development_kind"))
-                         and not _matches(PROPOSAL_ID, c.meta.get("development_proposal_id"))
-                         and not _matches(PROPOSAL_ID, c.key)}
     parent_keys = {c.ref: c.key for c in inventory if not c.error}
+
+    def subject(candidate):
+        ref = candidate["parent"]
+        return candidate["repo"], parent_keys.get(ref) or _task_key(ref), candidate["kind"]
+
+    candidate_ids = defaultdict(set)
+    for candidate in candidates:
+        candidate_ids[subject(candidate)].add(candidate["id"])
+    existing_ids, existing_children, unresolved_children = set(), set(), set()
+    for card in inventory:
+        ids = {value for value in (card.meta.get("development_proposal_id"), card.key)
+               if _matches(PROPOSAL_ID, value)}
+        existing_ids.update(ids)
+        kind = card.meta.get("development_kind")
+        if _matches(CODE, kind):
+            key = (card.repo, _local_key(card.meta.get("parent_task"), card.repo), kind)
+            if not ids:
+                existing_children.add(key)
+            elif ids.isdisjoint(candidate_ids.get(key, ())):
+                # A handled child can keep its ID when its parent link changes.
+                unresolved_children.add(key)
+
     eligible, refused = [], {}
     seen = set()
+    legacy_matched = {}
     holds = {repo: admission(repo, inventory, warnings, pull_requests) for repo in {c["repo"] for c in candidates}}
     for candidate in sorted(candidates, key=lambda c: (TIERS[c["kind"]], _priority(c["priority"]))):
         identity, repo = candidate["id"], candidate["repo"]
         if identity in seen:
             continue
         citation = candidate.get("citation") or {}
-        parent = parent_keys.get(candidate["parent"]) or _task_key(candidate["parent"])
-        # Legacy proposal IDs did not distinguish blockers. Keep recognising
-        # them when the owning queue already has a child with that ID.
-        legacy_id = _proposal_id(repo, parent, candidate["kind"])
+        key = subject(candidate)
         reason = holds[repo]
         if not (_matches(CODE, citation.get("blocker")) or _matches(CODE, citation.get("metric"))):
             reason = "development_citation_missing"
-        elif (identity in existing_ids or legacy_id in existing_ids
-              or (repo, parent, candidate["kind"]) in existing_children):
-            reason = "development_duplicate"
+        else:
+            # The old ID named the first proposal for a parent and kind. Match it once,
+            # even when that proposal also has an exact current ID in the queue.
+            if _proposal_id(*key) in existing_ids or key in unresolved_children:
+                legacy_matched.setdefault(key, identity)
+            if identity in existing_ids or key in existing_children or identity == legacy_matched.get(key):
+                reason = "development_duplicate"
         if reason:
             refused[identity] = reason
         else:

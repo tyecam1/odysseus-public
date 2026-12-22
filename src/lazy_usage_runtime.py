@@ -60,6 +60,8 @@ RECHECK_SECONDS = 300
 USAGE_RECHECK_SECONDS = 900
 LOOP_SECONDS = 25
 NO_ELIGIBLE_FRONTIER = "no eligible frontier; recheck on frontier, authority or provider change"
+USAGE_WINDOW_WAIT = "provider usage window: provider-stated reset pending"
+WORK_EXHAUSTED = "authorised_work_exhausted"
 # Execution classes. Only an implementation can deliver; every other class
 # produces advisory evidence or a human handoff that never counts as delivery.
 KINDS = ("implementation", "reconnaissance", "evidence", "review", "protected_handoff")
@@ -424,6 +426,14 @@ def _park(db, run, reason, *, automatic=True, recheck_seconds=None, next_action=
     wait = recheck_seconds or RECHECK_SECONDS
     return _save(db, run, pause_reason=reason, next_action=next_action or ("event_recheck" if automatic else "operator_resume"),
                  recheck_at=(utcnow_naive() + timedelta(seconds=wait)).isoformat() if automatic else None)
+
+
+def _settle_idle_frontier(db, run, outcome):
+    if outcome == WORK_EXHAUSTED:
+        return _finish(db, run, "completed", WORK_EXHAUSTED)
+    if outcome == USAGE_WINDOW_WAIT:
+        return _park(db, run, USAGE_WINDOW_WAIT, recheck_seconds=USAGE_RECHECK_SECONDS)
+    return _park(db, run, NO_ELIGIBLE_FRONTIER)
 
 
 def refresh_frontier(repo_scope):
@@ -1664,7 +1674,10 @@ def preempt_development_at_checkpoint(run):
         frontier = refresh_frontier(run.repo_scope)
     except (OSError, ValueError):
         return
+    denials = run.checkpoint.get("wip_denials") or {}
     for record in _ordered(frontier):
+        if record["ref"] in denials:
+            continue
         try:
             verdict = _assess(frontier, run, record)
         except Exception:
@@ -3216,15 +3229,11 @@ def advance(db, run_id):
                 reason = _budget_reason(run)
                 if reason:
                     return _finish(db, run, "budget_exhausted", reason)
+            outcome = WORK_EXHAUSTED if exhausted else USAGE_WINDOW_WAIT if waiting_for_usage else NO_ELIGIBLE_FRONTIER
             if candidates and advisor.can_review(run, intake=True):
+                _checkpoint(run, development_intake_outcome=outcome)
                 return _park(db, run, advisor.INTAKE_REASON, automatic=False, next_action="advisor_review")
-            if exhausted:
-                return _finish(db, run, "completed", "authorised_work_exhausted")
-            if waiting_for_usage:
-                # Every admissible card waits on a provider-stated reset: that is a wait, not an empty turn.
-                return _park(db, run, "provider usage window: provider-stated reset pending",
-                             recheck_seconds=USAGE_RECHECK_SECONDS)
-            return _park(db, run, NO_ELIGIBLE_FRONTIER)
+            return _settle_idle_frontier(db, run, outcome)
         record, meta, task, write, host, provider, revision, kind, scope = chosen
         if parallel:
             reason = _parallel_blocker(run, _children(db, run), record, meta, write, host, provider)

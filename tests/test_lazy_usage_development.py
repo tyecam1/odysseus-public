@@ -170,6 +170,7 @@ def test_unreadable_card_holds_development_when_an_open_pr_cannot_be_attributed(
     prs = {REPO: (SLUG, [pr(1), pr(2), pr(3, labels=[])])}
 
     assert any(entry.name == child.name and entry.error for entry in inventory)
+    assert not warnings.get(REPO)
     candidates, refused = dev.plan(inventory, warnings, {}, {}, prs.get)
     assert not candidates
     assert set(refused.values()) == {"development_card_inventory_incomplete"}
@@ -197,9 +198,31 @@ def test_proposal_identity_distinguishes_blockers_and_deduplicates_a_promoted_ch
          development_proposal_id=ids["dependency-one"])
     assert diagnostics(*dev.snapshot({REPO: tmp_path})) == [("dependency-two", ids["dependency-two"])]
 
+
+def test_legacy_proposal_id_covers_only_the_first_blocker(tmp_path):
+    card(tmp_path, "gated", "blocked", blocked_by=["dependency-one", "dependency-two"])
     legacy_id = "dev-" + sha256(f"{REPO}/gated/failure_diagnosis".encode()).hexdigest()[:16]
-    card(tmp_path, "legacy-child", "inbox", development_proposal_id=legacy_id)
-    assert diagnostics(*dev.snapshot({REPO: tmp_path})) == []
+    card(tmp_path, "legacy-child", "inbox", parent_task="gated", development_kind="failure_diagnosis",
+         development_proposal_id=legacy_id)
+    proposals, _ = dev.plan(*dev.snapshot({REPO: tmp_path}), {}, {}, {REPO: (SLUG, [])}.get)
+    assert [p["citation"]["blocker"] for p in proposals if p["kind"] == "failure_diagnosis"] == ["dependency-two"]
+    retrospective, = [p for p in proposals if p["kind"] == "retrospective"]
+    assert retrospective["id"] == "dev-" + sha256(f"{REPO}/gated/retrospective".encode()).hexdigest()[:16]
+
+
+@pytest.mark.parametrize("original_blocker", [None, "dependency-one"])
+def test_handled_child_with_a_changed_parent_link_keeps_deduplication(tmp_path, original_blocker):
+    card(tmp_path, "current", "blocked", blocked_by="dependency-one")
+    original_identity = f"{REPO}/original/failure_diagnosis"
+    if original_blocker:
+        original_identity += f"/{original_blocker}"
+    original_id = "dev-" + sha256(original_identity.encode()).hexdigest()[:16]
+    card(tmp_path, "handled-child", "done", parent_task="current", development_kind="failure_diagnosis",
+         development_proposal_id=original_id)
+    proposals, refused = dev.plan(*dev.snapshot({REPO: tmp_path}), {}, {}, {REPO: (SLUG, [])}.get)
+    assert all(p["kind"] != "failure_diagnosis" for p in proposals)
+    current_id = "dev-" + sha256(f"{REPO}/current/failure_diagnosis/dependency-one".encode()).hexdigest()[:16]
+    assert refused[current_id] == "development_duplicate"
 
 
 def test_pr_inventory_reads_all_pages_and_fails_closed_on_bad_data(monkeypatch):

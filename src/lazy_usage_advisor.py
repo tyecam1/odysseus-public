@@ -447,16 +447,21 @@ def run_checkpoint(db, run):
     pause_reason = run.checkpoint.get("pause_reason")
     intake = pause_reason == INTAKE_REASON
 
-    def end(note, **extra):
+    def end(note, *, disposition_saved=False, **extra):
         updated = {**state(run), "last_note": note, **extra}
         if intake:
             if updated.get("attempted_key") == key:
                 updated["checkpoints"] = checkpoint_number + 1
-            rt._checkpoint(run, advisor=updated)
+            outcome = run.checkpoint.get("development_intake_outcome")
+            if outcome is None and "provider_usage_window" in (run.checkpoint.get("skipped") or {}).values():
+                outcome = rt.USAGE_WINDOW_WAIT
+            rt._checkpoint(run, advisor=updated, development_intake_outcome=None)
             reason = rt._budget_reason(run)
             if reason:
-                return rt._budget_end(db, run, reason)
-            return rt._park(db, run, rt.NO_ELIGIBLE_FRONTIER)
+                return rt._finish(db, run, "budget_exhausted", reason)
+            if outcome == rt.WORK_EXHAUSTED and not disposition_saved:
+                outcome = rt.NO_ELIGIBLE_FRONTIER
+            return rt._settle_idle_frontier(db, run, outcome)
         rt._checkpoint(run, advisor=updated)
         return rt._finish(db, run, "budget_exhausted", "max_paid_calls")
 
@@ -480,14 +485,12 @@ def run_checkpoint(db, run):
     if intake and not proposals:
         if not run.checkpoint.get("development_proposals"):
             run.state = "running"
-            return rt._save(db, run, pause_reason=None, recheck_at=None, next_action="refresh_frontier")
+            return rt._save(db, run, pause_reason=None, recheck_at=None, next_action="refresh_frontier",
+                            development_intake_outcome=None)
         return end("no development proposals fit the advisor packet")
     # Charge BEFORE the call (as the coordinator does): the claim and the spend survive a crash mid-call. The review is
     # a paid dispatch, so it counts against the absolute paid-call cap as well as the advisor-call cap.
     adv.update(attempted_key=key, attempted_at=_now().isoformat(), calls=adv.get("calls", 0) + 1)
-    if intake:
-        adv["development_intake_ids"] = sorted({*adv.get("development_intake_ids", []),
-                                                *(row["id"] for row in proposals)})
     rt._charge(run, paid_calls=1, tool_calls=1)
     rt._checkpoint(run, advisor=adv)
     db.commit()
@@ -537,11 +540,14 @@ def run_checkpoint(db, run):
         adv.update(checkpoints=checkpoint_number + 1, last_verdict=review["verdict"],
                    last_reason=review["reason"], last_model=clean(result.get("concrete_model"), 60), adopted=len(adopted),
                    owner_attention=review["owner_attention"])
-        if not intake:
+        if intake:
+            adv["development_intake_ids"] = sorted({*adv.get("development_intake_ids", []),
+                                                    *(row["id"] for row in proposals)})
+        else:
             adv["last_digest"] = ledger_digest(run)
         rt._checkpoint(run, advisor=adv, learnings=[*(cp.get("learnings") or []), *adopted][:MAX_IN_FORCE])
         if intake:
-            return end("development_proposals_recorded")
+            return end("development_proposals_recorded", disposition_saved=True)
         if review["verdict"] == "continue" and can_continue(run):
             adv["tranche_base"] = (run.counters or {}).get("paid_calls", 0)
             run.state = "running"
