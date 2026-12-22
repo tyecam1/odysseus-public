@@ -51,7 +51,7 @@ closed or superseded. Other documents should point here instead of restating it.
 
 1. Deterministic checks pass on the exact head or evidence (required checks, tests, lint).
 2. The newest Sol verifies that exact head or evidence. While Codex is out of usage the newest standard GLM does this
-   instead, and its record names the reason in `sol_unavailable`.
+   instead, and its record gives the reason and the stated reset time (ISO 8601) in `sol_unavailable`.
 3. The newest Opus decides. **Yes:** do it and record both verdicts once. **No:** apply Opus's smallest fix and run
    the chain again.
 

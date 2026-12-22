@@ -457,6 +457,13 @@ def _timeout(payload: dict, default: float) -> float:
     return float(value)
 
 
+def _qualified_here(executor: str) -> bool:
+    """Whether this host's own registry entry lists the executor, so removing it there is enough to stop it."""
+    host = next((entry for entry in estate_router._load_yaml("estate").get("hosts", [])
+                 if entry.get("id") == estate_router.current_host_id()), None)
+    return bool(host) and executor in estate_router.host_static_state(host)["qualified_executors"]
+
+
 def _verb_execute(payload: dict) -> dict:
     kind = payload.get("kind")
     objective = payload.get("objective")
@@ -509,11 +516,8 @@ def _verb_execute(payload: dict) -> dict:
     if kind == "claude-readonly":
         if not isinstance(objective, str):
             raise WorkerError("bad_request", "claude-readonly objective must be a string")
-        host_id = estate_router.current_host_id()
-        host = next((entry for entry in estate_router._load_yaml("estate").get("hosts", [])
-                     if entry.get("id") == host_id), None)
-        if "claude" not in (estate_router.host_static_state(host)["qualified_executors"] if host else []):
-            raise WorkerError("executor_unqualified", f"executor 'claude' not qualified on {host_id!r}")
+        if not _qualified_here("claude"):
+            raise WorkerError("executor_unqualified", f"executor 'claude' not qualified on {estate_router.current_host_id()!r}")
         # No repo cwd: the claude advisory lane runs tool-less by design.
         return estate_router.execute_claude(objective, timeout=timeout_s)
     raise WorkerError("bad_request", f"unsupported execute kind {kind!r}")
@@ -1076,6 +1080,8 @@ def _validate_start(payload: dict) -> None:
         return
     if kind not in _WRITE_KINDS:
         raise WorkerError("bad_request", f"unsupported start kind {kind!r}")
+    if kind == "claude-write" and not _qualified_here(kind):
+        raise WorkerError("executor_unavailable", f"executor {kind!r} not qualified on {estate_router.current_host_id()!r}")
     lease = payload.get("lease")
     if not isinstance(lease, dict) or not isinstance(lease.get("lease_id"), str):
         raise WorkerError("bad_request", f"{kind} start requires a lease")
@@ -1568,6 +1574,32 @@ def _literal(path_: str) -> str:
     return ":(literal)" + path_
 
 
+def _remove_nested_git(path: str) -> list[str]:
+    """Delete every `.git` entry below the worktree root and return their paths. The root's own pointer is never touched.
+
+    A fresh worktree has none, so any found here was left by the writer. The files around it stay, and the normal scope
+    rules then decide on them. One that cannot be removed stops the finalisation before git runs."""
+    found = []
+    for root, dirs, files in os.walk(path, onerror=_raise_walk_error):
+        if ".git" not in dirs and ".git" not in files:
+            continue
+        if root == path:
+            dirs[:] = [name for name in dirs if name != ".git"]
+            continue
+        entry = Path(root, ".git")
+        found.append(entry.relative_to(path).as_posix())
+        try:
+            shutil.rmtree(entry) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
+        except OSError as exc:
+            raise WorkerError("authority_denied", f"nested git data could not be removed: {found[-1]}") from exc
+        dirs[:] = [name for name in dirs if name != ".git"]
+    return found
+
+
+def _raise_walk_error(exc: OSError) -> None:
+    raise WorkerError("authority_denied", "the worktree could not be read completely before finalisation") from exc
+
+
 def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
     path = str(Path(request["worktree_path"]).resolve())
     branch, expected = request["branch"], request["expected_head_sha"]
@@ -1577,6 +1609,7 @@ def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
     denied = [p_ for p_ in request.get("denied_paths") or [] if isinstance(p_, str)]
     scoped = bool(allowed or denied)
     violations: set[str] = set()
+    planted: list[str] = []
 
     def _trim(value) -> str:
         if isinstance(value, bytes):
@@ -1622,6 +1655,9 @@ def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
         status = _run(["status", "--porcelain"])
         return status.returncode == 0 and not status.stdout.strip()
 
+    # Before git reads the tree: a repository planted inside it would be staged as a gitlink, and git then runs that
+    # repository's own configured filters, outside the writer's sandbox.
+    planted = _remove_nested_git(path)
     for _round in range(4):
         proven = read_decision(commit_record)
         head = _head()
@@ -1659,7 +1695,7 @@ def _finalize_logic(execution_id: str, spool: Path, request: dict) -> dict:
             if bad:
                 continue          # re-read the tree: only in-scope changes may remain
         dirty_paths = sorted({p_ for e in entries for p_ in (e["path"], e["orig"]) if p_})
-        extra = {"scope_violations": sorted(violations)} if scoped else {}
+        extra = {"scope_violations": sorted({*violations, *planted})} if scoped or planted else {}
         if not dirty_paths:
             if _head() != expected or read_decision(commit_record) is not None:
                 # A concurrent same-execution attempt committed between our

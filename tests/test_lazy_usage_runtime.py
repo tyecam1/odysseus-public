@@ -1091,7 +1091,8 @@ def test_write_moves_to_the_claude_lane_while_codex_is_out_of_usage(db, frontier
 @pytest.mark.parametrize("case, blocker", [
     ("not_qualified", "provider_usage_window"), ("other_host", "provider_usage_window"),
     ("claude_blocked", "provider_usage_window"), ("requires_web", "provider_usage_window"),
-    ("requires_mcp", "provider_usage_window"), ("requires_zotero_read", "provider_usage_window"),
+    ("requires_mcp", "provider_usage_window"), ("requires_gpu", "provider_usage_window"),
+    ("requires_local_model", "provider_usage_window"), ("requires_zotero_read", "provider_usage_window"),
     ("codex_auth_failed", "provider_unavailable")])
 def test_the_claude_write_fallback_fails_closed(db, frontier, monkeypatch, case, blocker):
     add, _ = frontier
@@ -1108,8 +1109,9 @@ def test_the_claude_write_fallback_fails_closed(db, frontier, monkeypatch, case,
     assert verdict["ok"] is False and verdict["blocker"] == blocker
 
 
-@pytest.mark.parametrize("allowed, provider", [(False, "claude"), (True, "codex")])
-def test_a_passed_codex_reset_returns_writes_to_codex(db, frontier, monkeypatch, allowed, provider):
+@pytest.mark.parametrize("allowed", [False, True])
+def test_a_recorded_limit_without_a_live_reading_never_moves_a_write(db, frontier, monkeypatch, allowed):
+    """The record is parsed from a transcript, so a card that prints "ERROR usage limit" must not pick the lane."""
     add, _ = frontier
     card = add(write=True)
     _claude_write_route(monkeypatch)
@@ -1117,12 +1119,16 @@ def test_a_passed_codex_reset_returns_writes_to_codex(db, frontier, monkeypatch,
     monkeypatch.setattr(estate_router, "provider_allows_dispatch", lambda name, **kwargs: {
         "allowed": allowed or name != "codex", "state": "quota_exhausted" if name == "codex" else "ok"})
     verdict = rt._assess(rt.refresh_frontier(["odysseus"]), db.get(LazyUsageRun, activate(db)), card)
-    assert verdict["ok"] is True and verdict["provider"] == provider
+    if allowed:
+        assert verdict["ok"] is True and verdict["provider"] == "codex"      # the stated reset has passed
+    else:
+        assert verdict["ok"] is False and verdict["blocker"] == "provider_unavailable"
 
 
 @pytest.mark.parametrize("reviewer, reason, binds", [
-    ("glm-5.3", "Codex 5-hour window spent; reset 04:44Z", True), ("glm-5.3", None, False), ("glm-5.3", "  ", False),
-    ("glm-4.7-flash", "Codex window spent", False), ("claude-opus-5-6", "Codex window spent", False)])
+    ("glm-5.3", "Codex 5-hour window spent; reset 2026-12-22T04:44Z", True), ("glm-5.3", None, False),
+    ("glm-5.3", "busy", False), ("glm-4.7-flash", "Codex window spent; reset 2026-12-22T04:44Z", False),
+    ("claude-opus-5-6", "Codex window spent; reset 2026-12-22T04:44Z", False)])
 def test_not_yet_binds_to_glm_only_when_the_record_says_why_sol_was_unavailable(
         db, frontier, monkeypatch, pending_increment, reviewer, reason, binds):
     add, _ = frontier

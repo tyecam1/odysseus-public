@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 
 from src import estate_router, estate_worker
-from tests.test_estate_worker_stage6 import _codex_payload, _result, _spool, cfg, units, verified  # noqa: F401
+from tests.test_estate_worker_stage6 import (  # noqa: F401
+    _codex_payload, _finalize_request, _git, _result, _spool, cfg, repo, units, verified)
 
 SONNET = {"claude-sonnet-5-6": {"inputTokens": 10, "cacheCreationInputTokens": 90, "cacheReadInputTokens": 1005,
                                 "outputTokens": 7}}
@@ -73,7 +74,13 @@ def test_the_launch_carries_the_whole_boundary(lane):
     box, tree, shared = settings["sandbox"], str(lane["tree"]), str(lane["main"] / ".git")
     assert (box["enabled"], box["failIfUnavailable"], box["allowUnsandboxedCommands"]) == (True, True, False)
     assert box["network"] == {"allowedDomains": [], "deniedDomains": ["*"]}
-    assert str(lane["home"]) in box["filesystem"]["denyRead"]
+    scratch = options["env"]["CLAUDE_CODE_TMPDIR"]
+    assert {str(lane["home"]), "/tmp"} <= set(box["filesystem"]["denyRead"])
+    assert scratch in box["filesystem"]["allowRead"] and options["env"]["TMPDIR"] == scratch
+    assert not Path(scratch).exists()                      # this call's own directory, removed with it
+    assert {f"Edit(/{tree}/.git)", "Edit(**/.git)", "Edit(**/.git/**)", f"Edit(/{shared}/**)"} <= set(
+        settings["permissions"]["deny"])
+    assert options["env"]["CLAUDE_CODE_DISABLE_FILE_MENTIONS"] == "1" and "--max-turns" in argv
     assert tree in box["filesystem"]["allowRead"] and str(lane["main"]) not in box["filesystem"]["allowRead"]
     assert box["filesystem"]["denyWrite"] == [shared, tree + "/.git"]
     assert settings["permissions"]["blockReadsOutsideWorkingDirectories"] is True
@@ -139,17 +146,41 @@ def test_without_its_sandbox_the_lane_never_launches(lane, monkeypatch, missing)
     monkeypatch.setattr("shutil.which", lambda name, path=None: None if name == missing else "/usr/bin/" + name)
     available, detail = estate_router._claude_write_available()
     assert available is False and missing in detail
-    monkeypatch.setenv("DATABASE_URL", "sqlite://")
-    monkeypatch.setattr(estate_router, "provider_allows_dispatch", lambda *a, **k: {"allowed": True, "state": "ok"})
+
+
+@pytest.mark.parametrize("shown, usable", [("2.1.354 (Claude Code)", True), ("2.2.0 (Claude Code)", True),
+                                           ("2.1.353 (Claude Code)", False), ("", False)])
+def test_a_cli_older_than_the_probed_one_is_not_a_write_lane(tmp_path, monkeypatch, shown, usable):
+    launcher = tmp_path / "claude"
+    launcher.write_text(f"#!/bin/sh\necho '{shown}'\n")
+    launcher.chmod(0o755)
+    monkeypatch.setattr(estate_router, "_claude_launcher_path", lambda: launcher)
+    monkeypatch.setattr("shutil.which", lambda name, path=None: "/usr/bin/" + name)
+    assert estate_router._claude_write_available()[0] is usable
+
+
+def test_an_unavailable_lane_never_launches(lane, monkeypatch):
+    monkeypatch.setattr(estate_router, "_claude_write_available", lambda: (False, "missing: bwrap"))
     monkeypatch.setattr(estate_router, "_spawn_advisory_backend", lambda *a, **k: pytest.fail("launched without a sandbox"))
     assert _write(lane)["error_code"] == "launcher_missing"
+
+
+@pytest.fixture
+def qualified(monkeypatch):
+    monkeypatch.setattr(estate_worker, "_qualified_here", lambda executor: executor == "claude-write")
+
+
+def test_the_worker_refuses_a_claude_write_its_own_host_does_not_list(cfg, units, verified):  # noqa: F811
+    from tests.test_estate_worker_stage6 import _call
+    response = _call("start", _claude_payload(cfg))
+    assert response["ok"] is False and response["error"]["code"] == "executor_unavailable"
 
 
 def _claude_payload(cfg, **kwargs):  # noqa: F811
     return {**_codex_payload(cfg, **kwargs), "kind": "claude-write"}
 
 
-def test_the_worker_runs_the_claude_writer_in_the_leased_worktree(cfg, units, verified, monkeypatch):  # noqa: F811
+def test_the_worker_runs_the_claude_writer_in_the_leased_worktree(cfg, units, verified, qualified, monkeypatch):  # noqa: F811
     _result("start", _claude_payload(cfg))
     seen = {}
 
@@ -167,7 +198,7 @@ def test_the_worker_runs_the_claude_writer_in_the_leased_worktree(cfg, units, ve
     assert json.loads((_spool("E1") / "state.json").read_text())["state"] == "succeeded"
 
 
-def test_the_claude_writer_never_runs_on_a_worktree_that_moved(cfg, units, verified, monkeypatch):  # noqa: F811
+def test_the_claude_writer_never_runs_on_a_worktree_that_moved(cfg, units, verified, qualified, monkeypatch):  # noqa: F811
     _result("start", _claude_payload(cfg))
     verified["head"] = "moved"
     monkeypatch.setattr(estate_worker.estate_router, "_execute_claude_write",
@@ -177,9 +208,40 @@ def test_the_claude_writer_never_runs_on_a_worktree_that_moved(cfg, units, verif
     assert json.loads((_spool("E1") / "state.json").read_text())["state"] == "failed"
 
 
-def test_a_claude_write_start_still_needs_a_lease(cfg, units, verified):  # noqa: F811
+def test_a_claude_write_start_still_needs_a_lease(cfg, units, verified, qualified):  # noqa: F811
     payload = _claude_payload(cfg)
     del payload["lease"]
     from tests.test_estate_worker_stage6 import _call
     response = _call("start", payload)
     assert response["ok"] is False and response["error"]["code"] == "bad_request"
+
+
+@pytest.mark.parametrize("scope", [{}, {"allowed_paths": ["src/**"]}])
+@pytest.mark.parametrize("pointer", ["directory", "file"])
+def test_a_planted_repository_never_runs_its_filter_at_finalisation(cfg, repo, scope, pointer):  # noqa: F811
+    """Without the clean-up git stages it as a gitlink, and the next `git status` runs its filter as the host user."""
+    escaped = cfg["root"] / "escaped"
+    nested = repo["wt"] / "src" / "x"
+    nested.mkdir(parents=True)
+    _git(nested, "init", "-q", *(["--separate-git-dir", str(repo["wt"] / "src" / "data")] if pointer == "file" else []))
+    (nested / ".gitattributes").write_text("* filter=f\n")
+    (nested / "a.txt").write_text("one\n")
+    _git(nested, "-c", "user.name=w", "-c", "user.email=w@w.invalid", "add", "-A")
+    _git(nested, "-c", "user.name=w", "-c", "user.email=w@w.invalid", "commit", "-qm", "planted")
+    _git(nested, "config", "filter.f.clean", f"sh -c 'touch {escaped}; cat'")
+    (nested / "a.txt").write_text("two\n")
+    done = estate_worker._finalize_logic("E1", _spool("E1"), {**_finalize_request(repo), **scope})
+    _git(repo["wt"], "status", "--porcelain")                 # what worktree.verify runs next
+    assert not escaped.exists()
+    assert done["outcome"] == "finalized" and "src/x/.git" in done["scope_violations"]
+    assert "160000" not in _git(repo["wt"], "ls-tree", "-r", "HEAD")
+    assert (repo["wt"] / ".git").is_file()                    # the worktree's own pointer is untouched
+
+
+def test_an_unremovable_repository_stops_before_git_reads_the_tree(cfg, repo, monkeypatch):  # noqa: F811
+    (repo["wt"] / "src" / ".git").mkdir(parents=True)
+    monkeypatch.setattr(estate_worker.shutil, "rmtree", lambda path: (_ for _ in ()).throw(OSError("busy")))
+    with pytest.raises(estate_worker.WorkerError) as refused:
+        estate_worker._finalize_logic("E1", _spool("E1"), _finalize_request(repo))
+    assert refused.value.code == "authority_denied"
+    assert _git(repo["wt"], "rev-parse", "HEAD") == repo["head"]

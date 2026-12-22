@@ -1029,8 +1029,9 @@ def _claude_write_fallback(task, meta, host):
 
     Only a provider-stated Codex usage limit leads here, never another Codex error. The scope, lease, worktree checks
     and finalisation are the lane's own and do not depend on the provider."""
-    if any(meta.get(key) is True for key in ("requires_zotero_read", "requires_web", "requires_mcp")):
-        return None                    # its sandbox has no network or MCP server and cannot read a pinned snapshot
+    if any(meta.get(key) is True for key in (
+            "requires_zotero_read", "requires_web", "requires_mcp", "requires_local_model", "requires_gpu")):
+        return None                    # its sandbox has no network, MCP server or model server, and no pinned snapshot
     alternate = {**task, "routing": {**task["routing"], "paid_provider": "claude"}}
     route = estate_router.resolve_route(alternate, record_decision=False)
     selected = route.get("route") or {}
@@ -1115,8 +1116,9 @@ def _assess(frontier, run, record):
         # The provider-stated window is the same condition seen before any call
         # fails: a read-only card may fail over to GLM on it, a write waits.
         window = None if write else _usage_block(provider, write)
-        out_of_usage = (health.get("state") == "quota_exhausted" and not health.get("allowed")) or _usage_block(provider, write)
-        if write and provider == "codex" and out_of_usage:
+        # Only the provider's own live usage reading moves a write. A recorded failure is not enough: it is parsed from
+        # a transcript, which can quote a card or a file.
+        if write and provider == "codex" and _usage_block(provider, write):
             alternate_task = _claude_write_fallback(task, meta, host)
             if alternate_task is not None:
                 task, provider, health = alternate_task, "claude", {"allowed": True}

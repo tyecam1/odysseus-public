@@ -2131,34 +2131,53 @@ def _claude_write_path() -> str:
                      "/usr/local/bin", "/usr/bin", "/bin"])
 
 
+_CLAUDE_WRITE_MIN_CLI = (2, 1, 354)      # the version whose boundary was probed; an older one may ignore a setting
+
+
 def _claude_write_available() -> tuple[bool, str]:
-    """The CLI and both programs its Linux sandbox needs. Without them there is no write lane: never an unsandboxed one."""
+    """The CLI, new enough, and both programs its Linux sandbox needs. Otherwise there is no write lane: never an
+    unsandboxed one."""
     import os
     import shutil
+    import subprocess
     launcher = _claude_launcher_path()
     missing = [] if launcher.is_file() and os.access(launcher, os.X_OK) else ["claude"]
     if sys.platform != "linux":
         missing.append("linux")
     missing += [name for name in ("bwrap", "socat") if shutil.which(name, path=_claude_write_path()) is None]
-    return not missing, "launcher and sandbox present" if not missing else "missing: " + ", ".join(missing)
+    if missing:
+        return False, "missing: " + ", ".join(missing)
+    try:
+        shown = subprocess.run([str(launcher), "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        shown = ""
+    version = re.match(r"(\d+)\.(\d+)\.(\d+)\b", shown.strip())
+    if version is None or tuple(map(int, version.groups())) < _CLAUDE_WRITE_MIN_CLI:
+        return False, "claude CLI is older than " + ".".join(map(str, _CLAUDE_WRITE_MIN_CLI)) + " or its version is unreadable"
+    return True, "launcher and sandbox present"
 
 
-def _claude_write_settings(worktree: Path, git_dir: Path) -> dict:
+def _claude_write_settings(worktree: Path, git_dir: Path, scratch: Path) -> dict:
     """The writer's boundary, enforced by the CLI and the kernel and never by the prompt (evidence:
     docs/runtime-work-packages/2026-12-22-claude-write-lane.md). File tools stay inside the worktree. Shell commands
-    run in a sandbox with no network, see nothing under the home directories except the worktree, its git data and the
-    test environment, and cannot write git data, so the writer can neither commit nor plant a hook. The CLI refuses to
-    start without the sandbox, and a command cannot opt out of it."""
-    homes = sorted({str(Path.home()), *(["/home"] if Path("/home").is_dir() else [])})
-    readable = [str(path) for path in (worktree, git_dir, Path(sys.prefix), Path(sys.base_prefix))]
+    run in a sandbox with no network, see nothing in the home, shared temporary, runtime or data directories except the
+    worktree, its git data, the test environment and this call's own temporary directory, and cannot write git data, so
+    the writer can neither commit nor plant a hook. The CLI refuses to start without the sandbox, and a command cannot
+    opt out of it."""
+    shared = ("/home", "/tmp", "/var/tmp", "/run/user", "/mnt", "/media", "/srv", "/opt")
+    hidden = sorted({str(Path.home()), *(place for place in shared if Path(place).is_dir())})
+    readable = [str(path) for path in (worktree, git_dir, Path(sys.prefix), Path(sys.base_prefix), scratch)]
     return {
         "disableAllHooks": True,
         "permissions": {"blockReadsOutsideWorkingDirectories": True, "disableBypassPermissionsMode": "disable",
-                        "deny": ["WebFetch", "WebSearch"]},
+                        # the shell sandbox does not cover the file tools, so git data is denied to them separately
+                        "deny": ["WebFetch", "WebSearch", f"Edit(/{worktree}/.git)", "Edit(**/.git)", "Edit(**/.git/**)",
+                                 f"Edit(/{git_dir}/**)"]},
         "sandbox": {
             "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
             "autoAllowBashIfSandboxed": True,
-            "filesystem": {"denyRead": homes, "allowRead": readable,
+            "filesystem": {"denyRead": hidden, "allowRead": readable,
                            "denyWrite": [str(git_dir), str(worktree / ".git")]},
             "network": {"allowedDomains": [], "deniedDomains": ["*"]},
         },
@@ -2186,7 +2205,9 @@ def _execute_claude_write(objective: str, *, cwd: str, timeout: float = 1800.0,
     """The Claude counterpart of the Codex workspace-write launch. Only the lease-gated worker runner calls it, after
     it has re-verified the worktree; scope checks, the commit and the lease stay with that lane."""
     import os
+    import shutil
     import subprocess
+    import tempfile
     import time
     base = {"provider": "claude", "concrete_model": None}
     if not isinstance(objective, str) or not objective.strip():
@@ -2198,6 +2219,7 @@ def _execute_claude_write(objective: str, *, cwd: str, timeout: float = 1800.0,
         return {**base, "ok": False, "executed": False, "error": health["reason"]}
     started = time.monotonic()
     result = {**base, "ok": False, "executed": False, "state": "failed", "exit_code": None}
+    scratch = None
 
     def fail(code: str, error: str, **extra) -> dict:
         result.update(ok=False, error_code=code, error=error, latency_ms=int((time.monotonic() - started) * 1000), **extra)
@@ -2212,19 +2234,23 @@ def _execute_claude_write(objective: str, *, cwd: str, timeout: float = 1800.0,
         launcher, worktree = _claude_launcher_path(), Path(cwd).resolve(strict=True)
         git_dir = subprocess.run(["git", "-C", str(worktree), "rev-parse", "--path-format=absolute", "--git-common-dir"],
                                  capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+        scratch = Path(tempfile.mkdtemp(prefix="aoteru-write-", dir="/tmp"))     # short: tests open sockets below it
         # A closed environment: the backend's own variables (database, tokens) never reach the writer.
         env = {key: os.environ[key] for key in ("LANG", "LC_ALL", "USER", "LOGNAME", "TZ") if os.environ.get(key)}
         env.update(HOME=str(Path.home()), PATH=_claude_write_path(), CLAUDE_CONFIG_DIR=str(config_dir),
                    DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1",
-                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", GIT_OPTIONAL_LOCKS="0")
+                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", GIT_OPTIONAL_LOCKS="0",
+                   TMPDIR=str(scratch), CLAUDE_CODE_TMPDIR=str(scratch),
+                   # card text is data: an "@path" in it is not expanded, and no account connector is loaded
+                   CLAUDE_CODE_DISABLE_FILE_MENTIONS="1", ENABLE_CLAUDEAI_MCP_SERVERS="false")
         if not _claude_login_attested(launcher, lane_cwd, env, timeout):
             return fail("auth_failed", "Claude Code did not attest a first-party Claude subscription login")
         model = _claude_model_alias()
         proc = _spawn_advisory_backend(
             [str(launcher), "--print", "--output-format", "json", "--model", model, "--effort", "high",
              "--permission-mode", "acceptEdits", "--tools", "Read,Edit,Write,Glob,Grep,Bash",
-             "--setting-sources", "user", "--settings", json.dumps(_claude_write_settings(worktree, Path(git_dir))),
-             "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+             "--setting-sources", "user", "--settings", json.dumps(_claude_write_settings(worktree, Path(git_dir), scratch)),
+             "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--max-turns", "200",
              "--append-system-prompt", _CLAUDE_WRITE_BRIEF],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, start_new_session=True, cwd=str(worktree), env=env,
@@ -2277,6 +2303,8 @@ def _execute_claude_write(objective: str, *, cwd: str, timeout: float = 1800.0,
     except (OSError, subprocess.SubprocessError) as exc:
         return fail("launcher_missing", f"claude write lane could not start: {type(exc).__name__}")
     finally:
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
         if health.get("outcome_id"):
             _record_provider_outcome(result, health["outcome_id"])
 
