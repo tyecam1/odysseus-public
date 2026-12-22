@@ -29,7 +29,14 @@ approval: {status: "approved", approved_by: "Tye", approved_at: "2026-11-29T12:1
 source_traceability_required: true
 repo: tyecam1/odysseus
 branch: ""
-allowed_paths: []
+allowed_paths:
+  - src/estate_router.py
+  - routes/estate_routing_routes.py
+  - scripts/agent
+  - companion/laptop_client/aoteru.py
+  - tests/test_agent_cli_session_lifecycle.py
+  - tests/test_laptop_client.py
+  - automation/review/cross-device-session-outcomes/**
 denied_paths:
   - 03-concept/**
   - 07-standards/**
@@ -49,12 +56,10 @@ inputs:
   - September 2026 acceptance incident: lease a66e12fd-cc6d-4c3f-bd47-e79027b5ab7e and executions af70beb7-85a0-47df-b21f-8c55ee3b444b, d29bc33d-aeee..., da4feb52-4578..., 6d04670b-b41a-4799-a16a-9244fc64950c
   - automation/review/agent-tasks/blocked/2026-06-19-odysseus-remote-compute-dispatch-guard.agent-task.md
 outputs:
-  - first-class read-only execution status/wait surface for an existing EstateExecution
-  - dispatch/status UX that cannot confuse a new dispatch with polling
-  - bounded remote-session/monitor outcomes with no indefinite wait
-  - regression tests reproducing the September 2026 sequential redispatch incident
-  - minimal documentation/contract updates
-result_path: ""
+  - explicit bounded outcomes for held, refused, disconnected and unresponsive remote sessions
+  - regression tests for each of the four cases
+  - automation/review/cross-device-session-outcomes/README.md
+result_path: "automation/review/cross-device-session-outcomes/README.md"
 review_report_path: ""
 handoff_model: gpt-5.6-sol-independent-review
 operator_decision_path: ""
@@ -63,20 +68,19 @@ duplicates: []
 notes: "Do not solve this by extending timeouts, adding another task queue, or making Claude Remote Control authoritative for work state. PR #33 admission control is not currently shown defective: the four observed paid executions were sequential and non-overlapping. The defect is the operational ability to use a dispatch command as a pseudo-poll, plus a monitor lifecycle that can remain unresolved after authoritative execution has terminated."
 ---
 
-## Plan (drafted 2026-11-26 by GLM-5.3, same-family GLM and not a verdict; step 0 is to verify it against HEAD)
-**Goal in one line.** Eliminate ambiguous and indefinite waiting in cross-device delegation while preserving the authority chain `conversation/session -> Odysseus routing -> ParkLease -> EstateExecution`.
-**Already done / do not redo:** September 2026 acceptance run produced four real Codex executions under one ParkLease, each submitted only after the preceding execution finished; the one-non-terminal-execution-per-active-lease invariant was not disproven.
+## Plan (22 December 2026; replaces the 26 November draft; step 0 is to verify it against HEAD)
+**Goal.** A lost, refused, disconnected or silent remote session always ends in an explicit, bounded outcome.
+**Already delivered, do not redo:** `am execution <id> --wait N` over `GET /api/estate/run/{id}`, and the separation of dispatch from observation (see the programme disposition below). Only required work item 5 and the session half of item 8 remain.
 **Steps:**
-0. Grep HEAD for the named files/symbols; correct this plan. No allowed paths are recorded on this card — confirm write scope and permitted work before editing.
-1. Audit existing HTTP, CLI, laptop-client and session surfaces; reuse the authoritative `GET /api/estate/run/{execution_id}` / `get_estate_execution()` lifecycle rather than creating parallel state. Verified by audit notes showing reuse, no parallel state.
-2. Add an authenticated read-only CLI/client command to inspect an execution by `execution_id`, with an optional bounded wait-to-terminal mode; keep `aoteru ask` documented never as polling. Verified by the command's help/docs.
-3. Make accepted/running responses expose the execution ID and canonical next status action; audit `LogicalSession`/Remote Control so held/refused/disconnected peers resolve to explicit bounded outcomes. Verified by inspection.
-4. Add deterministic regression coverage for the September incident and simulated cross-device/session failure modes, asserting the acceptance criteria (duplicate dispatch while non-terminal returns the same execution and no second worker; no further dispatch needed to observe; fresh dispatch after terminal creates a new execution; polling pattern cannot create sequential paid executions).
-**Done when:**
-- A clean bounded integration test proves every acceptance criterion without paid inference.
-**Risks and stops:**
-- No allowed paths and approval required (high risk): stop and record a protected_handoff rather than working around.
-- ParkLease stays the only repo-write authority; EstateExecution the only execution-lifecycle authority; paid-inference tests are out of scope.
+0. Check the symbols below against HEAD. If the remainder is already delivered, write that in the result file and change no code.
+1. List every status a `LogicalSession` row can take and where it is written: `cmd_claude` and `_reconcile_stale_sessions` in `scripts/agent`, and `reconcile_stale_sessions` in `src/estate_router.py`. At drafting these write only `failed`, and a row with a `claude_session_id` has no time bound. State which of held, refused, disconnected and no-response has no bounded outcome today.
+2. Add one failing test for each gap found.
+3. Fix each gap in the existing reconciliation functions. Do not add a table, queue, lease or background process.
+4. Test that a session's reachability never changes or stands in for `EstateExecution` state.
+5. Return recent non-active outcomes from `active_logical_sessions` in `src/estate_router.py`, in a field separate from the active sessions, and show them in the laptop client's `where` command.
+6. Record the audit, the tests and anything left open in `automation/review/cross-device-session-outcomes/README.md`.
+**Done when:** each of the four cases has a passing test with a stated time bound, and the existing session and client tests still pass.
+**Stops:** a schema change in `core/database.py`, or any path outside `allowed_paths`, is reported in the result file and not made.
 
 ---
 

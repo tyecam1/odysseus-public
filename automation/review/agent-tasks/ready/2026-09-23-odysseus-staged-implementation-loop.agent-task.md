@@ -27,16 +27,37 @@ risk_level: high
 approval_required: true
 source_traceability_required: true
 repo: tyecam1/odysseus
-branch: feat/multihost-stage1-3-20260922
+branch: ""
+allowed_paths:
+  - src/estate_router.py
+  - src/estate_worker.py
+  - src/delegation_preflight.py
+  - scripts/agent
+  - docs/aoteru-operating-handbook.md
+  - tests/test_estate_router.py
+  - tests/test_estate_worker.py
+  - tests/test_estate_execution_runtime.py
+  - tests/test_estate_routing_routes.py
+  - tests/test_estate_stage6_joined.py
+  - tests/test_estate_stage7.py
+  - tests/test_delegation_preflight.py
+  - tests/test_provider_quota_health.py
+  - tests/test_agent_cli_status_capabilities.py
+  - tests/test_gpu_admission.py
+  - tests/test_glm_readonly_provider.py
+  - tests/test_lazy_usage_acceptance.py
+  - automation/review/multihost-stage9-cleanup/**
+denied_paths:
+  - config/**
+  - core/**
 inputs:
   - live tyecam1/odysseus branch state
   - docs/aoteru-multihost-execution-implementation-plan.md
   - latest reviewed contract at/after 0238bc8
 outputs:
-  - staged implementation commits and evidence
-  - GPT-5.6 Sol adjudication record at each stage
-  - explicit blockers/operator decisions where required
-result_path: ""
+  - Stage 9 compatibility cleanup with worker-path tests
+  - automation/review/multihost-stage9-cleanup/README.md
+result_path: "automation/review/multihost-stage9-cleanup/README.md"
 review_report_path: ""
 handoff_model: gpt-5.6-sol
 operator_decision_path: ""
@@ -45,22 +66,18 @@ duplicates: []
 notes: "Never run or spend /ultrareview unless the operator explicitly authorizes it."
 ---
 
-## Plan (drafted 2026-11-26 by GLM-5.3, same-family GLM and not a verdict; step 0 is to verify it against HEAD)
-**Goal in one line.** Close the three final contract gaps identified after `0238bc8` and run the remaining Odysseus stages (including Stage 6) through the Sol adjudication loop.
-**Already done / do not redo:** commit `0238bc8` exists and the three final contract gaps (spool/tombstone retention, ambiguous `worktree.prepare`, finalize/push semantics) have been identified.
+## Plan (22 December 2026; replaces the 26 November draft; step 0 is to verify it against HEAD)
+**Goal.** Finish Stage 9 (compatibility cleanup) of `docs/aoteru-multihost-execution-implementation-plan.md`. Stages 1 to 8 are delivered (see the programme disposition below), so the Stage 6 text further down is history, not work.
 **Steps:**
-0. Grep HEAD of live `tyecam1/odysseus` for `docs/aoteru-multihost-execution-implementation-plan.md`, `ParkLease`, `EstateExecution`, `worktree.prepare`, `start(execution_id)`, `worktree_resolution=finalized`, and `0238bc8`; correct this plan.
-1. Draft the contract for each gap (retain worker-side tombstone/spool state until positively resolved; keep the exact `preparing` reservation protected pending idempotent probe via the same `lease_id`; choose and record one finalize/push semantic with a governed retry path for `pushed:false`); verified by updating the architecture plan and acceptance matrix — TO CONFIRM at step 0 where the acceptance matrix lives.
-2. Route the updated plan/matrix through the Sol adjudication loop before Stage 6 implementation; verified by the adjudication outcome recorded — TO CONFIRM at step 0 how adjudication is invoked.
-3. For each remaining stage: reconstruct live state, bound the stage, implement per the stage loop; verified against the stage's acceptance tests read at step 0.
-4. Re-check the operating invariants (one control plane, thin workers, no second authority) after each stage; verified against the invariant list in the card.
-**Done when:**
-- All three gaps closed per the card's definitions; plan and acceptance matrix updated and adjudicated.
-- A deleted terminal spool can never turn `start(execution_id)` into a new execution; unresolved prepare never releases the reservation; `pushed:false` always has a supported next action.
-- Invariants preserved; no worktree reuse across executions.
-**Risks and stops:**
-- High risk, approval required: do not run or spend `/ultrareview` without explicit operator approval — stop and record a protected_handoff.
-- Work from live repo state only; never trust stale task text over the repository.
+0. Check every symbol below against HEAD and list its callers with `git grep`.
+1. Remove the legacy `verified` fallback from `host_static_state`, and add a test that no host in `config/estate.yaml` uses `verified`.
+2. In `src/delegation_preflight.py`, replace `_codex_write_authority` with `_lease_authority` from `src/estate_write_lane.py` plus the three checks it lacks: `resolve_repo_path`, `worktree_ops.is_live_checkout_path` and `worktree_ops.verify_worktree`. Test that every case refused today is still refused. Then delete `_codex_write_authority`, `execute_codex_write` and `execute_codex_write_durable`, replacing their tests with worker-path equivalents.
+3. Make `host_id` required in `resolve_alias` and delete its `host_id is None` branch. Existing callers already guard against an unregistered host; test that an explicit `None` still returns `resolved: False`.
+4. Delete `_ollama_model_live`, which has no caller once step 3 is done (the worker uses `_ollama_inventory`). Move `experiment_priority_active` and `_EXPERIMENT_RESERVATION_PATH` into `src/estate_worker.py`.
+5. In the operating handbook, update "Normal use" (including removing the stale statement that park, release and heartbeat have no HTTP surface), "Host re-entry", and the `experiment_priority_active` location in "Experiment reservation".
+6. Record callers, tests and anything left open in `automation/review/multihost-stage9-cleanup/README.md`.
+**Done when:** no deleted name remains in `src/`, `routes/` or `scripts/` outside comments and docstrings, the full suite passes, and the Sol adjudication is recorded in the result file.
+**Stops:** do not change `_scope_violation` or worktree finalisation in `src/estate_worker.py`. If a step needs a path outside `allowed_paths`, or would weaken a write-authority check, leave that step undone and report it in the result file.
 
 ---
 
