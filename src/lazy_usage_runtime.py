@@ -881,6 +881,14 @@ def _resolve_met_debts(run, task_ref, frontier):
         # A legacy entry was bound through its acceptance debt (finding S). Record that commit on the entry now,
         # because retiring the debt below removes the only other copy and dispatch must still see the binding.
         _checkpoint(run, ledger={**ledger, task_ref: {**ledger[task_ref], "delivery_sha": increment["commit_sha"]}})
+    # A run before `no_change` recorded a write that committed nothing as `unverified`, with debts on its base commit.
+    # The stored finalisation settles which case this is; nothing here is inferred from the card.
+    entry = (run.checkpoint.get("ledger") or {}).get(task_ref) or {}
+    stopped = entry.get("execution_id") if entry.get("outcome") == "unverified" else None
+    if stopped and (_execution_finalization(run, stopped) or {}).get("committed") is not False:
+        stopped = None
+    if stopped:
+        _checkpoint(run, ledger={**run.checkpoint["ledger"], task_ref: {**entry, "outcome": "no_change"}})
 
     def decided(debt):
         return (increment is not None and debt.get("execution_id") == increment["execution_id"]
@@ -893,6 +901,8 @@ def _resolve_met_debts(run, task_ref, frontier):
     for debt in owed:
         if _task_key(debt.get("task_ref") or "?:?") == key:
             gate = _debt_gate(debt)
+            if stopped and debt.get("execution_id") == stopped and gate in {"verification", "independent_review"}:
+                continue
             if gate == "owner_acceptance" and (verified_now or
                                               (decided(debt) and debt.get("acceptance_after_verification") is True)):
                 continue                  # replaced by newer verification or retired by this delivery's decision
