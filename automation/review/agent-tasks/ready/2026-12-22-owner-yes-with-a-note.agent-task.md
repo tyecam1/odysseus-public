@@ -63,7 +63,7 @@ notes: "On 2026-12-22 two answers of this kind failed: one lost its condition an
 
 ## Goal
 
-"Approve P36, but please ensure the manuscript progress is not lost" approves P36 and carries that sentence to the worker.
+"Approve P36, but please keep the earlier draft" approves P36 and carries that sentence to the worker.
 
 ## What exists
 
@@ -88,13 +88,13 @@ notes: "On 2026-12-22 two answers of this kind failed: one lost its condition an
 6. `_task` adds the note under a fixed sentence: it comes from the owner, it narrows the work and never widens the allowed
    paths, and the result must say how it was met. If the worker cannot meet it, it stops and reports.
 7. The review debt of that delivery carries the same note, so the reviewer checks it.
-8. Tests: both real messages of 22 December, word for word, with two open cards; each limiting word; an overlong note; a
+8. Tests: the two messages below, word for word, with two open cards; each limiting word; an overlong note; a
    protected card with and without the second yes; a note that asks for more files leaves the write scope unchanged; an
    edited card drops the approval together with its note; a plain "approve P36" behaves as today.
 9. Run only the test files named in this card. The controller runs the full suite.
 
-The two messages: `approve P36, but please ensure the J1 manuscript progress is not lost` and
-`yes but check the additional context i have supplied`.
+The two messages: `approve P36, but please keep the earlier draft` and
+`yes but check the extra context i sent`. They have the form of the two that failed.
 
 ## Done when
 
