@@ -178,7 +178,7 @@ def test_a_stale_approval_is_retired_and_only_one_current_debt_is_opened(db, fro
                       owner_gate_class="none" if change == "stored-class" else card["owner_gate_class"])
     if change == "gate":
         records.clear()
-        gated(add, owner_gate_class="none")
+        gated(add, owner_gate_class="money")
     if change == "body":
         snapshot = rt.refresh_frontier(["odysseus"])
         path = snapshot["roots"]["odysseus"] / rt.portfolio.LAYOUT["odysseus"][0] / "ready/g.md"
@@ -205,6 +205,22 @@ def test_a_stale_approval_is_retired_and_only_one_current_debt_is_opened(db, fro
     returned, = [d for d in again["owed_reviews"] if d["gate"] == "owner_approval"]
     assert returned["task_revision"] == old_revision
     assert ledger.approved_cards(db, "operator") == frozenset()
+
+
+def test_an_approval_does_not_outlive_the_owner_reason_it_was_given_for(db, frontier, monkeypatch):
+    from src import owner_inbox_runtime as inbox
+
+    add, records = frontier
+    record, card = gated(add, owner_gate_class="security", allowed_paths=["src/**"])
+    row_id = put_card(db, record, card, card_revision=revision_for(record, card), owner_gate_class="security")
+    records.clear()
+    gated(add, owner_gate_class="none", allowed_paths=["src/**"])
+    monkeypatch.setattr(inbox, "_cache", {"at": 0.0, "value": None, "owner": None})
+    monkeypatch.setattr(rt.estate_router, "run_task", lambda *a, **k: pytest.fail("Opus has not decided"))
+    first = rt.advance(db, rt.activate_run(db, "operator", ["odysseus"], {})["id"])
+    assert [d["gate"] for d in first["owed_reviews"]] == ["opus_decision"]
+    assert db.get(RoutingDecision, row_id, populate_existing=True).status == "revoked"
+    assert ledger.approved_cards(db, "operator") == frozenset() and inbox.gather("operator") == []
 
 
 def test_embedded_approval_binds_the_card_without_its_approval_block(db, frontier):
