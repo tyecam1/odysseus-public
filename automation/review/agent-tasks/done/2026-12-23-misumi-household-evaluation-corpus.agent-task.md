@@ -3,7 +3,7 @@ artifact_type: agent-task
 task_schema: agent-task/v2
 task_id: 2026-12-23-misumi-household-evaluation-corpus
 title: "One versioned household evaluation corpus for Misumi, with two agents that must fail it"
-status: ready
+status: "done"
 priority: high
 task_type: implementation
 created_by: operator-directed-claude-code
@@ -52,6 +52,24 @@ handoff_model: independent-qualified-provider
 related_tasks:
   - 2026-10-02-misumi-persona-growth-background-collaboration
 notes: "First open gap of the persona-growth programme, taken from its acceptance matrix (#452). Chosen by claude-opus-5-6 on 2026-12-23."
+verification_evidence:
+  - result: "pass"
+    commit_sha: "8fa7e5e5858ed166ca49fbf805fde740b0989206"
+    ref: "lab run_suite_sharded for odysseus#472 at its merged head 8fa7e5e5: 11889 passed, 0 failed, on dev 31c89d9d; diff check and secret scan clean."
+    verified_by: "controller (claude-opus-5-6 session), 2026-12-23"
+review_evidence:
+  - ref: "opus-pr472-8fa7e5e5-20261223"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "8fa7e5e5858ed166ca49fbf805fde740b0989206"
+    execution_id: "e1f80a6b-beb6-45f0-b575-b1aa8c670c47"
+    verdict: "approve"
+    summary: "Opus on PR #472: SECURITY: CLEAR, MERGE: YES, card accepted. The verdicts are in the pull request's review record."
+acceptance_evidence:
+  - accepted_by: "Opus (claude-opus-5-6), 2026-12-23, under AGENTS.md Decision authority"
+    execution_id: "e1f80a6b-beb6-45f0-b575-b1aa8c670c47"
+    commit_sha: "8fa7e5e5858ed166ca49fbf805fde740b0989206"
+    merge_sha: "5d89c4c8a8a7a1532411b7af378c4bdb49b07085"
+    ref: "PR #472, deployed 2026-12-23T07:51Z. Writer claude-sonnet-5-6. GLM-5.3 reviewed as same-family GLM while Codex was out of usage until 2026-12-27T14:48:27Z; one Sol check of the merged commit is owed."
 ---
 
 # Misumi household evaluation corpus

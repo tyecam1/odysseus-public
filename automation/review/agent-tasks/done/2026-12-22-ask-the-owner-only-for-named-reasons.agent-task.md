@@ -3,7 +3,7 @@ artifact_type: agent-task
 task_schema: agent-task/v2
 task_id: 2026-12-22-ask-the-owner-only-for-named-reasons
 title: "Ask the owner only for a named owner reason; everything else is decided by Opus or starts"
-status: ready
+status: "done"
 priority: critical
 task_type: implementation
 created_by: operator-directed-claude-code
@@ -57,6 +57,24 @@ related_tasks:
   - 2026-11-29-mobile-complete-owner-surface
   - 2026-11-21-owner-communication-grapheneos-inbox-restricted-email
 notes: "Operator, 2026-12-22: the approval text is hard to interpret, and how the system runs itself is a backend decision that is never put to the operator. Opus review the same day: 25 of 26 phone cards named no owner reason."
+verification_evidence:
+  - result: "pass"
+    commit_sha: "d2860d2095cf0f03d498ef9245a5f908a6165a55"
+    ref: "lab run_suite_sharded for odysseus#467 at its merged head 17de033b: 11662 passed, 0 failed, on dev ead4383d; diff check and secret scan clean. The merged head 17de033b adds the review fixes to this delivery."
+    verified_by: "controller (claude-opus-5-6 session), 2026-12-23"
+review_evidence:
+  - ref: "opus-pr467-17de033b-20261223"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "d2860d2095cf0f03d498ef9245a5f908a6165a55"
+    execution_id: "7d721e8c-0ec6-476f-a63f-6d28be7e6ced"
+    verdict: "approve"
+    summary: "Opus on PR #467: SECURITY: CLEAR, MERGE: YES; card accepted on PR #476 after the live pass."
+acceptance_evidence:
+  - accepted_by: "Opus (claude-opus-5-6), 2026-12-23, under AGENTS.md Decision authority"
+    execution_id: "7d721e8c-0ec6-476f-a63f-6d28be7e6ced"
+    commit_sha: "d2860d2095cf0f03d498ef9245a5f908a6165a55"
+    merge_sha: "23d71c8795278ae0e7c9841433e17ab42bb2b0c7"
+    ref: "PR #467, deployed 2026-12-23T03:06Z. Live pass read by the controller at 03:25Z: a run over all three repositories had advanced; the two open owner questions both named a reason (credential, research judgement), no owner question without a reason was left, and one card without a reason had moved to an Opus decision. Writer claude-sonnet-5-6. GLM-5.3 reviewed as same-family GLM while Codex was out of usage until 2026-12-27T14:48:27Z; one Sol check of the merged commit is owed."
 ---
 
 # Ask the owner only for a named owner reason
