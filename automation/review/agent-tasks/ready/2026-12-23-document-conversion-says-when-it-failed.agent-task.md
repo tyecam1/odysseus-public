@@ -32,6 +32,7 @@ allowed_paths:
   - src/personal_docs.py
   - tests/test_markitdown_runtime.py
   - tests/test_markitdown_format_nonstring.py
+  - tests/test_personal_docs_office_index.py
   - tests/test_document_conversion_outcomes.py
   - docs/runtime-work-packages/2026-12-23-document-conversion-says-when-it-failed.md
 denied_paths:
@@ -68,7 +69,8 @@ give the same message.
 - `convert_to_markdown` in `src/markitdown_runtime.py` calls the converter's `convert` and returns `None` on any failure.
   `_extract_docx_native` is the fallback for `.docx`.
 - `src/document_processor.py` then says that no extractable text was found. `extract_office_text` in
-  `src/personal_docs.py` turns the failure into empty text, so the index skips the file silently.
+  `src/personal_docs.py` turns the failure into empty text, so the index keeps an entry with no text, and only a log line
+  records it.
 - `requirements-optional.txt` pins the converter at 0.1.6. Keep that pin and install nothing.
 
 ## Plan
@@ -80,8 +82,9 @@ give the same message.
    entries is above a named constant. Read both from the archive's own directory, and stop the read at the limit.
 3. Return one small result: converted with text, empty, or failed with a short reason that names no path. Keep the present
    function as a thin wrapper if other callers use it.
-4. Chat attachments: "could not be converted" for a failure, the present message for an empty document.
-5. Personal-document index: record the failure in the index entry or the log summary that already exists. Add no new store.
+4. Chat attachments: "could not be converted" for a failure, the present message for an empty document. Keep the present
+   install message when the converter is missing.
+5. Personal-document index: `extract_office_text` keeps returning a string. Record the failure in the index entry or the log summary that already exists. Add no new store.
 6. Tests with fake converters: converted, empty, raising, without `convert_local`, plugins off, over each limit, the `.docx`
    fallback for each outcome. Update the existing `Boom` stub; weaken no assertion.
 7. Run only the test files named in this card. The controller runs the full suite.

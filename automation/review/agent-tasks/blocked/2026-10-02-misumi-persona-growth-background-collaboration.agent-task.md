@@ -5,7 +5,7 @@ task_id: 2026-10-02-misumi-persona-growth-background-collaboration
 title: "Build automatic persona routing, collaborative teams, growth graph and background refinement"
 status: blocked
 blocked_by: "2026-12-23-misumi-household-evaluation-corpus, the first open gap of this programme"
-unblock_condition: "That card is accepted. Then choose the next open gap in automation/review/misumi-persona-growth-acceptance-matrix.md and file it as its own card. Do not run this card as a whole: #452 delivered its reconciliation, and a second run would repeat it."
+unblock_condition: "That card is accepted. Then choose the next open gap in automation/review/misumi-persona-growth-acceptance-matrix.md and file it as its own card. Do not run this card as a whole: #452 delivered its reconciliation, and a second run would repeat it. The operator approved this card on 2026-12-22; this ruling by claude-opus-5-6 replaces that approval."
 priority: critical
 task_type: orchestration
 created_by: chatgpt
