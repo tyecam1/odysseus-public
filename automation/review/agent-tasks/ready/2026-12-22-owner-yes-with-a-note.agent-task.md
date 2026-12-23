@@ -84,7 +84,9 @@ notes: "On 2026-12-22 two answers of this kind failed: one lost its condition an
    this. The model path never creates a note.
 2. A note that limits **when or whether** to start approves nothing. The answer is: "Not started. Approve it again when you
    are ready." The list is closed: if, unless, until, once, when, first, before, after, wait, hold, not yet, not now,
-   provided, as long as, subject to. Match whole words.
+   provided, as long as, subject to, later, yet, tomorrow, tonight, next week, next month, any weekday name, defer,
+   postpone, snooze, pause, stop, cancel, don't, do not, never mind. Match whole words. A note that begins with no, nope,
+   not or actually also approves nothing.
 3. "Yes but ..." without a label. With one open card, always echo it with the note and ask for the second yes. With more,
    approve nothing and ask for the reply again with its label. Keep no note between messages.
 4. A note has at most 120 characters. Measure the raw reply before `clean_reply` cuts it. Refuse, with the reason, a reply
@@ -98,7 +100,8 @@ notes: "On 2026-12-22 two answers of this kind failed: one lost its condition an
    it, because a delivery can be public. If it cannot be met, the worker stops and reports.
 8. The review debt of that delivery carries the note as a requirement to check, not as an instruction or a verdict.
 9. Tests, through `cycle` with the state reloaded between messages: the two messages below with two open cards; the second
-   one with a single open card; every limiting word; a reply of 450 characters that ends in a limit; a note that contains a
+   one with a single open card; every limiting word; "approve P36, later",
+   "approve P36, no" and "approve P36, but don't start", which each approve nothing; a reply of 450 characters that ends in a limit; a note that contains a
    path; a protected card with and without the second yes; the model path creates no note; a note that asks for more files
    leaves the write scope unchanged; an edited card drops the approval with its note; a plain "approve P36" as today.
 10. `test_free_text_around_a_label_is_not_read_by_code_but_a_list_of_decisions_is` pins the old behaviour: change that
