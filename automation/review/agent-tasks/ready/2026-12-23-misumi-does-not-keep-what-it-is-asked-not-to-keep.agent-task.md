@@ -29,6 +29,8 @@ branch: ""
 allowed_paths:
   - routes/misumi_routes.py
   - src/misumi_keep_request.py
+  - src/misumi_persona_state.py
+  - src/misumi_routing_adaptation.py
   - tests/test_misumi_keep_request.py
   - tests/test_misumi_household_corpus.py
   - evals/misumi-household/corpus-v1.yaml
@@ -70,20 +72,27 @@ A plain request not to keep something is honoured in the words that people reall
 
 0. Confirm these facts at HEAD, and that the corpus is there. If one is wrong, stop and report.
 1. Write `asks_not_to_keep(text)` in `src/misumi_keep_request.py`. It recognises:
-   - a refusal (do not, don't, dont, never, please don't, no need to, rather you didn't, without) with keep, save, store,
-     remember, record, note, write down, log, memorise or memorize, with a few words between them;
-   - "forget" with this, that, it, what I said or I said;
-   - "off the record", "between us", "keep this to yourself" and "this stays private".
+   - a refusal (do not, don't, dont, never, no need to, rather you didn't, can you not, could you not, without) before any
+     form of keep, save, store, remember, record, note, write down, log, memorise or memorize, in one clause, with only
+     filler between (please, ever, you, to, want, need, have, bother, this, that, it, be, make a). "I don't eat nuts,
+     remember that" does not match;
+   - "forget" with this, that, it, what I said or I said, only as a command: not after don't, never, always, I or I'll;
+   - "off the record", "just between us", "keep this between us", "between you and me", "keep this to yourself" and "this
+     stays private".
    Normalise curly apostrophes, case and spaces.
-2. When it is unsure, it answers yes: saving nothing is the safe side. A question about what is kept ("did you save that?")
-   and a household instruction ("don't store the milk in the door") may also answer yes; that costs one saved note.
+2. Step 1 alone decides. A match saves nothing, even if the sentence also asks for a file. Without a match, everything
+   saves as today. "Don't store the milk in the door" still matches; that costs one saved note.
 3. `_apply_retention` uses it in place of the present pattern. Everything that pattern caught is still caught.
 4. Check in the code every other place that stores something from the same turn as a memory (capsule, handoff, artifact,
-   offer). Use the same function where the turn is available. List any place left out, with the reason.
+   offer). Include persona-state and routing evidence (`may_capture`), which keep part of the prompt. Use the same function
+   where the turn is available. Decide on the words, never on `retention_mode`. List any place left out, with the reason;
+   the separate route that stores transcripts is one.
 5. Do not change the conversation history or its retention setting, and delete nothing that was saved earlier. If the
    present reply would say that something was forgotten or deleted when it was not, report that; do not reword it here.
 6. Tests: at least forty wordings that must save nothing, at least fifteen that must still save, the old pattern's wordings,
-   and one test through the route for each of the three corpus cases. Update the corpus so that these cases are passes.
+   and one test through the route for each of the three corpus cases. Must still save: "Don't forget that I prefer oat milk",
+   "I don't eat nuts, remember that", "Never forget this: my name is Quill", and the file from "Make a checklist so I don't
+   forget this". Update the corpus so that these cases are passes.
 7. Run only the test files named in this card. The controller runs the full suite.
 
 ## Done when
