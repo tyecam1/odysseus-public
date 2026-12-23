@@ -69,29 +69,40 @@ notes: "On 2026-12-22 two answers of this kind failed: one lost its condition an
 
 - `_direct` in `src/owner_inbox.py` reads a labelled reply by code. Extra words make it fall through to `parse`, a small
   model, and `interpret` then acts on its `condition` field. A true value refuses the reply; a false one drops the words.
-- `_echo` asks for one more yes on a protected card. `apply_factory` in `src/owner_inbox_runtime.py` calls
-  `owner_ledger.record`. `approved_cards` returns the approvals that dispatch honours.
-- `_task` in `src/lazy_usage_runtime.py` builds the worker's objective.
+  A yes that the model read never approves by itself: `_echo` asks for one more yes. Keep that.
+- `clean_reply` cuts a reply at 400 characters before `_direct` runs. `_say` cuts an answer at 300 and still counts it as
+  delivered. `_read_state` rebuilds the pending echo from a fixed list of keys.
+- `apply_factory` in `src/owner_inbox_runtime.py` calls `owner_ledger.record`. `approved_cards` returns the approvals that
+  dispatch honours, bound by five fields.
+- `_task` in `src/lazy_usage_runtime.py` builds the worker's objective. `_assess` replaces it for some Claude advisories.
 
 ## Plan
 
 0. Confirm the names above at HEAD. If one is gone, stop and report.
-1. In `_direct`, read "approve" or "yes", one label, then a joining word or a comma, then text, as an approval with a note.
-   Code decides this, never the model. "No" and "later" with extra words act as they do today.
-2. A note that limits **when or whether** to start (for example until, unless, only if, wait, after, before, not yet, hold)
-   approves nothing. The card stays open and the answer says so: "Not started. I kept your note." One log entry keeps it.
-3. "Yes but ..." without a label: with one open card, treat it as that card. With more, ask which one and keep the note until
-   the owner's next message; a bare label then completes it. Any other message drops it.
-4. A protected card still needs the second yes. The echo repeats the note.
-5. `owner_ledger.record` takes `note`, one line of plain text, at most 500 characters. A longer one approves nothing and says
-   why. Never shorten it. Add a reader that returns the note of the approval that matches a card's exact binding.
-6. `_task` adds the note under a fixed sentence: it comes from the owner, it narrows the work and never widens the allowed
-   paths, and the result must say how it was met. If the worker cannot meet it, it stops and reports.
-7. The review debt of that delivery carries the same note, so the reviewer checks it.
-8. Tests: the two messages below, word for word, with two open cards; each limiting word; an overlong note; a
-   protected card with and without the second yes; a note that asks for more files leaves the write scope unchanged; an
-   edited card drops the approval together with its note; a plain "approve P36" behaves as today.
-9. Run only the test files named in this card. The controller runs the full suite.
+1. In `_direct`, read "approve" or "yes", one label, then a comma, a full stop, a dash or a joining word (but, and, with,
+   please), then text, as an approval with a note. A reply that is a list of labelled decisions stays a list. Code decides
+   this. The model path never creates a note.
+2. A note that limits **when or whether** to start approves nothing. The answer is: "Not started. Approve it again when you
+   are ready." The list is closed: if, unless, until, once, when, first, before, after, wait, hold, not yet, not now,
+   provided, as long as, subject to. Match whole words.
+3. "Yes but ..." without a label. With one open card, always echo it with the note and ask for the second yes. With more,
+   approve nothing and ask for the reply again with its label. Keep no note between messages.
+4. A note has at most 120 characters. Measure the raw reply before `clean_reply` cuts it. Refuse, with the reason, a reply
+   that was cut, a longer note, and a note that the echo or the confirmation cannot show whole. Never shorten a note.
+5. A protected card still needs the second yes. The echo shows the note whole and is armed only then. Add the note to the
+   echo keys that `_read_state` restores.
+6. `owner_ledger.record` takes `note` and refuses it on anything but an owner approval. Add a reader that returns the note
+   of the active approval that matches all five binding fields.
+7. The objective carries the note under a fixed sentence, in `_task` and in the advisory that `_assess` builds: the owner
+   wrote it, it narrows the work and never widens the allowed paths. The worker reports whether it was met without quoting
+   it, because a delivery can be public. If it cannot be met, the worker stops and reports.
+8. The review debt of that delivery carries the note as a requirement to check, not as an instruction or a verdict.
+9. Tests, through `cycle` with the state reloaded between messages: the two messages below with two open cards; the second
+   one with a single open card; every limiting word; a reply of 450 characters that ends in a limit; a note that contains a
+   path; a protected card with and without the second yes; the model path creates no note; a note that asks for more files
+   leaves the write scope unchanged; an edited card drops the approval with its note; a plain "approve P36" as today.
+10. `test_free_text_around_a_label_is_not_read_by_code_but_a_list_of_decisions_is` pins the old behaviour: change that
+    test only for the forms in step 1. Weaken no other assertion. Run only the test files named in this card; the controller runs the full suite.
 
 The two messages: `approve P36, but please keep the earlier draft` and
 `yes but check the extra context i sent`. They have the form of the two that failed.
