@@ -113,13 +113,23 @@ def test_an_unreadable_routing_file_keeps_todays_order(db, frontier, monkeypatch
     _todays_order(_verdict(db, card))
 
 
-@pytest.mark.parametrize("executor", ["claude_subscription", "glm_flash", "unheard-of"])
-def test_an_executor_that_is_not_the_default_binds_evidence_but_not_a_reconnaissance(db, frontier, monkeypatch, executor):
+OTHER_EXECUTORS = ["claude_subscription", "glm_flash", "unheard-of"]
+
+
+@pytest.mark.parametrize("executor", OTHER_EXECUTORS)
+def test_an_executor_that_is_not_the_default_binds_evidence(db, frontier, monkeypatch, executor):
     add, _ = frontier
-    evidence, recon = add("evidence", executor=executor), add("recon", **KINDS["reconnaissance"], executor=executor)
+    card = add(executor=executor)
     _lanes(monkeypatch)
-    _todays_order(_verdict(db, evidence))
-    verdict = _verdict(db, recon)
+    _todays_order(_verdict(db, card))
+
+
+@pytest.mark.parametrize("executor", OTHER_EXECUTORS)
+def test_no_executor_binds_a_reconnaissance(db, frontier, monkeypatch, executor):
+    add, _ = frontier
+    card = add(**KINDS["reconnaissance"], executor=executor)
+    _lanes(monkeypatch)
+    verdict = _verdict(db, card)
     assert (verdict["kind"], verdict["provider"], verdict["write"]) == ("reconnaissance", "glm", False)
 
 
