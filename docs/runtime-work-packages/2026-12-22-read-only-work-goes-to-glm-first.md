@@ -3,19 +3,15 @@
 Card: `automation/review/agent-tasks/ready/2026-12-22-read-only-work-goes-to-glm-first.agent-task.md`.
 Status: implemented and tested in the worktree. Not reviewed, merged or deployed. No live GLM dispatch was made.
 
-## Read this first: no card in today's queue is affected
+## The rule was widened after the first delivery
 
-The plan applies the new order only to a card that names no provider. `/lazyUsage` dispatches Odysseus cards from
-`ready` only (`inbox` and `blocked` are never dispatched), and all 24 `ready` cards name one in `executor`:
-`claude_subscription` 10, `codex` 8, `codex_subscription` 5, `glm_flash` 1.
+The card said "names no provider", and the first delivery read `executor` as a name. All 24 `ready` cards have one, so the
+new order would have changed nothing. The controller corrected the rule in the same pull request, as the delivery proposed:
 
-So the order applies only to a future card whose `executor` is absent, empty or `policy-selected`. The goal, keeping
-Codex for writing and judgement, is **not yet met for the current queue**.
-
-Widening it is a routing decision that this change does not make. The narrowest option is to disregard `executor` for
-reconnaissance only, because a reconnaissance re-reads the repository and does not execute the card. The code already
-treats a card's host and tool requirements that way. That needs a changed rule in the card, one condition in
-`_assess` and its tests.
+- `executor` says who does a card's own work. A reconnaissance only re-reads the repository, so `executor` does not bind it.
+- For evidence that writes nothing, `codex` and `codex_subscription` no longer count as a choice, because they name the
+  default provider. Any other value still binds.
+- `paid_provider` on a card always wins.
 
 ## Facts confirmed at HEAD (step 0)
 
@@ -27,7 +23,7 @@ implementation on both; `execute_claude` has no tools; `_reviewer_allowed` accep
 
 | Card | Before | After |
 | --- | --- | --- |
-| Odysseus reconnaissance or non-writing evidence, no provider named | Codex; GLM only when Codex is out of usage | GLM; Codex when GLM cannot take it |
+| Odysseus reconnaissance, or non-writing evidence with no provider chosen | Codex; GLM only when Codex is out of usage | GLM; Codex when GLM cannot take it |
 | The same, provider named | Codex; GLM only when Codex is out of usage | unchanged |
 | Evidence that requires web, MCP, Zotero, local model or GPU | Codex; GLM only when Codex is out of usage | unchanged |
 | Write | Codex; Claude write fallback | unchanged |
@@ -54,7 +50,7 @@ available. If neither provider qualifies, the card gets the same blocker as befo
 - Only `glm` and `codex` may be listed. Any other name makes that entry malformed, so Claude (no repository access)
   and GLM-Flash (mechanical only) cannot be configured in. Only `reconnaissance` and `evidence` are read from the
   entry, so configuration cannot add writes or reviews.
-- An unknown `executor` value counts as a named provider.
+- For evidence, an unknown `executor` value counts as a named provider.
 - Evidence that needs a tool the GLM reader (Read, Grep, Glob) lacks is not offered to GLM first.
 - Selection also checks the worker's GLM availability, the gate `run_task` and preflight already apply. The router
   checks it too. Without the repeat, one test in `tests/test_lazy_usage_coordinator.py`, whose stub qualifies GLM but

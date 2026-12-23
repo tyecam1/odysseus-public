@@ -625,9 +625,10 @@ Codex remains the preferred paid code worker when healthy; this does not
 create a second router or permanently pin providers inside task prompts.
 Read-only work goes to GLM first (operator, 2026-12-22): `config/routing.yaml`
 `lazy_usage_read_order` states a provider order for /lazyUsage reconnaissance and
-for evidence that writes nothing: `[glm, codex]`, in Odysseus only. It applies to
-a card whose `executor` is absent, empty or `policy-selected` and that has no
-`paid_provider`. The first provider that is qualified on the host, healthy and
+for evidence that writes nothing: `[glm, codex]`, in Odysseus only. A card's
+`paid_provider` always wins. Its `executor` says who does the card's own work, so
+it does not bind a reconnaissance; for evidence it binds unless it is absent,
+`policy-selected` or the default provider (`codex`, `codex_subscription`). The first provider that is qualified on the host, healthy and
 inside its stated usage window takes the card; if none is, the default order and
 its blockers apply. An evidence card that requires web, MCP, Zotero, a local
 model or a GPU does not go to GLM this way. An absent or malformed entry means

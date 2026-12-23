@@ -47,7 +47,7 @@ def _todays_order(verdict):
 
 
 @pytest.mark.parametrize("kind", KINDS)
-@pytest.mark.parametrize("executor", [None, "", "policy-selected"])
+@pytest.mark.parametrize("executor", [None, "", "policy-selected", "codex", "codex_subscription"])
 def test_odysseus_read_only_work_takes_glm(db, frontier, monkeypatch, kind, executor):
     add, _ = frontier
     card = add(**KINDS[kind], **({} if executor is None else {"executor": executor}))
@@ -113,18 +113,20 @@ def test_an_unreadable_routing_file_keeps_todays_order(db, frontier, monkeypatch
     _todays_order(_verdict(db, card))
 
 
-@pytest.mark.parametrize("executor", ["codex", "codex_subscription", "claude_subscription", "glm_flash", "unheard-of"])
-@pytest.mark.parametrize("kind", KINDS)
-def test_a_card_that_names_a_provider_is_unchanged(db, frontier, monkeypatch, kind, executor):
+@pytest.mark.parametrize("executor", ["claude_subscription", "glm_flash", "unheard-of"])
+def test_an_executor_that_is_not_the_default_binds_evidence_but_not_a_reconnaissance(db, frontier, monkeypatch, executor):
     add, _ = frontier
-    card = add(**KINDS[kind], executor=executor)
+    evidence, recon = add("evidence", executor=executor), add("recon", **KINDS["reconnaissance"], executor=executor)
     _lanes(monkeypatch)
-    _todays_order(_verdict(db, card))
+    _todays_order(_verdict(db, evidence))
+    verdict = _verdict(db, recon)
+    assert (verdict["kind"], verdict["provider"], verdict["write"]) == ("reconnaissance", "glm", False)
 
 
-def test_a_paid_provider_on_the_card_counts_as_named(db, frontier, monkeypatch):
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_paid_provider_on_the_card_counts_as_named(db, frontier, monkeypatch, kind):
     add, _ = frontier
-    card = add(paid_provider="codex")
+    card = add(**KINDS[kind], paid_provider="codex")
     _lanes(monkeypatch)
     _todays_order(_verdict(db, card))
 

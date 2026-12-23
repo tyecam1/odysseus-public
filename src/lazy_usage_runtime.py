@@ -84,7 +84,8 @@ READ_ONLY_MODES = frozenset({"read-only", "read_only", "advisory"})
 # never on this list, and only providers whose advisory lane can read the repository may be named in an order.
 READ_ORDER_KINDS = ("reconnaissance", "evidence")
 READ_ORDER_PROVIDERS = frozenset({"glm", "codex"})
-UNNAMED_EXECUTORS = frozenset({"", "policy-selected"})
+# `executor` values that choose no provider: none, the policy, or the default provider that the card template fills in.
+UNNAMED_EXECUTORS = frozenset({"", "policy-selected", "codex", "codex_subscription"})
 # Tools that neither the Claude write sandbox nor the GLM reader (Read, Grep and Glob only) can supply.
 TOOL_REQUIREMENTS = ("requires_zotero_read", "requires_web", "requires_mcp", "requires_local_model", "requires_gpu")
 # Cross-activation memory. An unchanged revision is not re-dispatched while a
@@ -1219,9 +1220,12 @@ def _read_order(kind, repo_id):
     return []
 
 
-def _names_provider(meta):
-    """Whether the owner card says who runs it; an executor value this code does not know counts as a name."""
-    return bool(meta.get("paid_provider")) or str(meta.get("executor") or "").strip().lower() not in UNNAMED_EXECUTORS
+def _names_provider(meta, kind):
+    """Whether the owner card says who does this read. `executor` says who does the card's own work, so it does not bind a
+    reconnaissance, which only re-reads the repository. For evidence, a value this code does not know counts as a name."""
+    if meta.get("paid_provider"):
+        return True
+    return kind != "reconnaissance" and str(meta.get("executor") or "").strip().lower() not in UNNAMED_EXECUTORS
 
 
 def _glm_ready(host_id):
@@ -1299,7 +1303,7 @@ def _assess(frontier, run, record, *, snapshot=None):
         task["objective"] = (
             f"Produce the read-only evidence requested by {record['ref']} using only the owner card below. "
             "Report any missing inputs. Preserve the card's owner and verification gates.\n" + body)
-    if not write and not _names_provider(meta):
+    if not write and not _names_provider(meta, kind):
         # With no usable provider the task is left as it was, so today's route and blockers apply.
         explicit_provider = _first_read_provider(record, meta, kind, task)
         if explicit_provider:
