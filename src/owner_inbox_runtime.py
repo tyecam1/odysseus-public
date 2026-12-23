@@ -99,6 +99,22 @@ def card_facts(meta: dict, body: str = "") -> dict:
             "title": inbox.plain(meta.get("title") or "", 90)}
 
 
+_DECIDED = {"approval": "approved", "decline": "declined", "defer": "postponed"}
+
+
+def before_line(rows: list, task_ref: str) -> str:
+    """The owner's last decision on this task and its UK date, from `ledger.listing` rows (newest first). Revoked and
+    superseded rows count, because an edit revokes an approval. Only the kind and date are used, never the owner's words."""
+    for row in rows:
+        if row.get("actor") != "owner" or row.get("task_ref") != task_ref or row.get("kind") not in _DECIDED:
+            continue
+        stamp = ledger._stamp(row.get("created"))
+        day = inbox._local(stamp.timestamp()).date().isoformat() if stamp else "an unrecorded date"
+        ended = ", no longer in force" if row["kind"] == "approval" and row.get("status") != "active" else ""
+        return f"you {_DECIDED[row['kind']]} it on {day}{ended}"
+    return "nothing found"
+
+
 def _patient(debt: dict) -> bool:
     """True while a card has waited for the advisor less than ADVISOR_PATIENCE_SECONDS; past that it goes to the owner, so a
     card the advisor never decides (too long, failing calls, edited every cycle) cannot vanish from the owner's view."""
@@ -155,6 +171,7 @@ def _scan(owner: str, *, fresh: bool = False):
         deleg_decided = policy_approved or DELEGATION_KEY in held
         frontier = _frontier()
         out, targets, floor_waiting = notices, [], 0
+        history = None                              # the owner's ledger rows, read only if a card carries its own question
         for debt in owed:
             if debt.get("gate") != "owner_approval" or not isinstance(debt.get("task_ref"), str) or ":" not in debt["task_ref"]:
                 continue
@@ -187,10 +204,14 @@ def _scan(owner: str, *, fresh: bool = False):
                     continue                     # the advisor decides it; it never reaches the phone unless it escalates
             # Everything else reaches the owner: an explicit owner class, a card the floor excludes (high risk, human executor,
             # protected paths), an escalated card, and EVERY card while delegation or the advisor worker is not in force.
+            context = rt.decision_context(debt, frontier, card=(meta, body))
+            before = {}
+            if "owner_question" in context:
+                history = ledger.listing(db, owner, 200) if history is None else history      # 200 is listing's maximum
+                before = {"before": before_line(history, ref)}
             out.append({"kind": "approval", "task_ref": ref, "task_id": task_id, "scope": scope, "gate": "owner_approval",
                         "priority": str(meta.get("priority") or ""), "opened_at": str(debt.get("opened_at") or ""),
-                        "task_revision": debt.get("task_revision"),
-                        **facts, "context": rt.decision_context(debt, frontier, card=(meta, body))})
+                        "task_revision": debt.get("task_revision"), **facts, **before, "context": context})
         db.commit()
     if _advisor_on() and floor_waiting and not deleg_decided:
         out.append({"kind": "delegation", "task_ref": "policy:advisor-approvals", "task_id": inbox.DELEGATION_TASK_ID,

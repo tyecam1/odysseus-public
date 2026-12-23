@@ -3838,8 +3838,8 @@ def _plan_extract(body) -> dict:
 def decision_context(debt, frontier, *, card=None):
     """The few structured card fields that let the owner decide: what the task is, its type, priority, risk, its
     write scope and how many paths are protected, plus a bounded extract of the card's own plan (goal, done-when and risk
-    lines). A fixed allow-list: never a runtime error, model output or any other front-matter field. Empty when the card
-    cannot be read."""
+    lines) and, when the card has an `owner_question`, its checked fields or the names of its wrong ones. A fixed
+    allow-list: never a runtime error, model output or any other front-matter field. Empty when the card cannot be read."""
     ref = debt.get("task_ref") if isinstance(debt, dict) else None
     if not isinstance(ref, str) or ":" not in ref:
         return {}
@@ -3856,7 +3856,12 @@ def decision_context(debt, frontier, *, card=None):
         plan = _plan_extract(body)
     except Exception:
         plan = {}
-    return {**plan, "title": meta.get("title") if isinstance(meta.get("title"), str) else "",
+    question = {}
+    if "owner_question" in meta:
+        from src import owner_inbox
+        fields, wrong = owner_inbox.owner_question(meta)
+        question = {"owner_question_wrong": wrong} if wrong else {"owner_question": fields}
+    return {**plan, **question, "title": meta.get("title") if isinstance(meta.get("title"), str) else "",
             **({"owner_gate_class": meta["owner_gate_class"]} if isinstance(meta.get("owner_gate_class"), str) else {}),
             "what": notes if isinstance(notes, str) else "", "kind": kind,
             "priority": str(meta.get("priority") or ""), "risk": str(meta.get("risk_level") or ""),
