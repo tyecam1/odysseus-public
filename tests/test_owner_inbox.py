@@ -1924,15 +1924,18 @@ def test_a_label_picks_exactly_that_request_among_several(home):
 
 def test_free_text_around_a_label_is_not_read_by_code_but_a_list_of_decisions_is(home):
     rig = Rig(home)
-    rig.candidates = multi("odysseus:ready/a.md", "odysseus:ready/b.md")
+    rig.candidates = multi("odysseus:ready/a.md", "odysseus:ready/b.md", "odysseus:ready/c.md")
     rig.run(T0)
     rig.run(T0 + 2 * 60)
-    rig.phone.say("yes O1 but only the docs part", T0 + 5 * 60 + 5)
+    rig.phone.say("yes O1 only the docs part", T0 + 5 * 60 + 5)                      # no comma, stop, dash or joining word
     rig.run(T0 + 6 * 60)
     assert rig.applied == [] and len(rig.parsed) == 1                                # free text went to the model path, which asks, never approves
     rig.phone.say("approve O1 and O2", T0 + 7 * 60)                                  # a plain list of labelled decisions is read by code
     rig.run(T0 + 8 * 60)
     assert [d["op"] for d in rig.applied] == ["approve", "approve"] and len(rig.parsed) == 1
+    rig.phone.say("yes O3 but only the docs part", T0 + 9 * 60)                      # a labelled yes with a note is read by code
+    rig.run(T0 + 10 * 60)
+    assert rig.applied[-1]["note"] == "but only the docs part" and len(rig.applied) == 3 and len(rig.parsed) == 1
 
 
 def test_a_bare_yes_still_needs_the_confirmed_flow_even_when_one_request_is_open(home):

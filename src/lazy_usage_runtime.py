@@ -97,7 +97,8 @@ WIP_PROTECTED_GATES = frozenset({"credential", "financial", "destructive", "peop
 CHILD_CONTEXT = ("current_task_id", "task_ref", "repo_id", "task_revision", "task_kind", "wip_item",
                  "dispatch_provider", "dispatch_write", "write_scope", "dispatch_fix_round",
                  "dispatch_zotero_snapshot", "task_title", "dispatch_approval_scope",
-                 "dispatch_review_required", "dispatch_approval_required", "acceptance_criteria", "lease")
+                 "dispatch_review_required", "dispatch_approval_required", "dispatch_owner_note", "acceptance_criteria",
+                 "lease")
 PREPARING_PHASES = {"selecting", "preparing", "dispatching", "settling"}
 
 
@@ -732,7 +733,28 @@ def _acceptance_increment(run, task_ref, meta, revision=None, *, body=None):
     return decision
 
 
-def _task(record, meta, body, kind=None, *, increment=None):
+OWNER_NOTE_RULE = ("The owner wrote the note below when approving this task. It narrows the work and never widens the "
+                   "allowed paths. Report whether it was met without quoting it, because a delivery can be public. "
+                   "If it cannot be met, stop and report.")
+
+
+def _with_owner_note(objective, note):
+    return f"{objective}\n{OWNER_NOTE_RULE}\nOwner note: {json.dumps(note, ensure_ascii=False)}" if note else objective
+
+
+def _owner_note(run, repo_id, meta, revision):
+    """The note on the approval of exactly this card. An unreadable ledger raises, so the card is not dispatched without it."""
+    from sqlalchemy.orm import object_session
+    from src import owner_ledger
+
+    db = object_session(run)
+    if db is None or not meta.get("task_id"):
+        return None
+    return owner_ledger.approved_note(db, run.created_by, repo_id, str(meta["task_id"]), approval_scope(meta),
+                                      revision, meta.get("owner_gate_class"))
+
+
+def _task(record, meta, body, kind=None, *, increment=None, note=None):
     kind = kind or _classify(record, meta, card_revision(meta, body), body=body)
     assessment = kind == "reconnaissance"
     write = _writes(kind, meta)
@@ -772,7 +794,7 @@ def _task(record, meta, body, kind=None, *, increment=None):
                       ". Never edit the owner task cards, canonical files or anything outside those paths, and "
                       "never mark the task done or record an approval: owner acceptance is a separate step.")
     return {"task_class": "implementation" if write else "repository-reconnaissance",
-            "repo": record["repo_id"], "objective": objective,
+            "repo": record["repo_id"], "objective": _with_owner_note(objective, note),
             "requirements": {"capabilities": capabilities},
             "routing": {"allow_paid_escalation": True, **({"mode": "implementation"} if write else {})}}, write
 
@@ -1293,7 +1315,8 @@ def _assess(frontier, run, record, *, snapshot=None):
         # The card asks for one next step of a delivery this run cannot tie it to. The whole card would repeat that
         # delivery, so it waits until the decision names the current one.
         return {**verdict, "blocker": "next_step_not_bound"}
-    task, write = _task(record, meta, body, kind, increment=increment)
+    note = None if kind == "reconnaissance" else _owner_note(run, record["repo_id"], meta, revision)
+    task, write = _task(record, meta, body, kind, increment=increment, note=note)
     explicit_provider = None
     if (_concurrency(run) > 1 and kind == "evidence" and not write
             and meta.get("executor") == "claude_subscription"):
@@ -1305,9 +1328,9 @@ def _assess(frontier, run, record, *, snapshot=None):
             return {**verdict, "blocker": "claude_advisory_requires_self_contained_input"}
         explicit_provider = "claude"
         task["routing"]["paid_provider"] = explicit_provider
-        task["objective"] = (
+        task["objective"] = _with_owner_note(
             f"Produce the read-only evidence requested by {record['ref']} using only the owner card below. "
-            "Report any missing inputs. Preserve the card's owner and verification gates.\n" + body)
+            "Report any missing inputs. Preserve the card's owner and verification gates.\n" + body, note)
     route = estate_router.resolve_route(task, record_decision=False)
     selected = route.get("route") or {}
     if not _reviewer_allowed(record, meta, selected):
@@ -1396,7 +1419,7 @@ def _assess(frontier, run, record, *, snapshot=None):
             "\nRead Zotero only from this pinned snapshot directory: " + json.dumps(str(snapshot.directory))
             + ". Use library.json or library.bib, or open zotero.sqlite through a SQLite mode=ro URI."
             + " Record this Zotero snapshot provenance in every consuming output: " + json.dumps(provenance) + ".")}
-    return {**verdict, "ok": True, "task": task, "write": write, "host": host, "provider": provider}
+    return {**verdict, "ok": True, "task": task, "write": write, "host": host, "provider": provider, "owner_note": note}
 
 
 def _ordered(frontier, plan=None):
@@ -1905,7 +1928,7 @@ def _choose(frontier, run, plan=None):
         return None
     record, verdict = chosen
     return (record, verdict["meta"], verdict["task"], verdict["write"], verdict["host"],
-            verdict["provider"], verdict["revision"], verdict["kind"], verdict["scope"])
+            verdict["provider"], verdict["revision"], verdict["kind"], verdict["scope"], verdict["owner_note"])
 
 
 def _stage_development(frontier, run, skips, inputs):
@@ -2978,6 +3001,11 @@ def _observe(db, run, child_id=None):
         new_debts.append({**base, "gate": "finalization", "evidence_gap": True,
                           "error": str(finalization.get("reason") or "finalization failed")[:300],
                           "next_action": "recover or finalize this execution through the governed controller path"})
+    if cp.get("dispatch_owner_note"):
+        # The delivery's review checks the owner's requirement; it is neither an instruction nor a verdict.
+        new_debts = [{**debt, "requirement_to_check": cp["dispatch_owner_note"]}
+                     if debt["gate"] in {"verification", "independent_review", "owner_acceptance"} else debt
+                     for debt in new_debts]
     if new_debts:
         _set_review_debts(run, [*run.checkpoint.get("owed_reviews", []), *new_debts])
     delivered_clean = acceptance["delivered"] and stg["complete"]
@@ -3526,7 +3554,7 @@ def advance(db, run_id):
                 _checkpoint(run, development_intake_outcome=outcome)
                 return _park(db, run, advisor.INTAKE_REASON, automatic=False, next_action="advisor_review")
             return _settle_idle_frontier(db, run, outcome)
-        record, meta, task, write, host, provider, revision, kind, scope = chosen
+        record, meta, task, write, host, provider, revision, kind, scope, owner_note = chosen
         if parallel:
             reason = _parallel_blocker(run, _children(db, run), record, meta, write, host, provider)
             if reason:
@@ -3562,6 +3590,7 @@ def advance(db, run_id):
               dispatch_fix_round={"parent_ref": fix["task_ref"], "pull_request": fix["pull_request"]} if fix else None,
               dispatch_zotero_snapshot=task.get("zotero_snapshot"),
               task_title=str(meta.get("title") or "")[:60],
+              dispatch_owner_note=owner_note,
               dispatch_approval_scope=approval_scope(meta) if kind == "reconnaissance" else None,
               dispatch_review_required=_review_required(meta),
               dispatch_approval_required=_approval_gated(meta),

@@ -10,6 +10,8 @@ into a verdict; CODE decides what the verdict may do:
   * an approval is echoed back, and ONLY a plain-word yes (matched by code, not by a model) that arrives after the echo
     was actually delivered, before it expires, and while the same item is still open, confirms it;
   * blanket consent ("approve everything"), conditions the card cannot encode, and unclear replies change nothing;
+  * an approval may carry one short note in the owner's own words. CODE reads it (never a model); a note that limits
+    when or whether to start, or that cannot be shown back whole, approves nothing, and it is never shortened;
   * a reply is bound to a package by the name it uses, or to the single open package, never by a code;
   * what the owner is shown as the decision's identity (its name, the card line, the echo) is built by code from verified
     card facts; the model only words the surrounding explanation, and a card that changed since it was sent is "stale".
@@ -41,6 +43,7 @@ from typing import Callable, Optional
 from src.merge_control import VETO_LABEL
 from src import owner_alerts as oa
 from src import owner_decisions as od
+from src import owner_ledger as ledger
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +73,9 @@ REVIEW_EVERY_SECONDS = 3 * 3600              # the periodic review of the owner'
 MAX_LOOSE = 200
 MAX_LOG = 150
 MAX_REPLY_CHARS = 400
+MAX_NOTE_CHARS = ledger.MAX_NOTE_CHARS
+MAX_SAY_CHARS = 300
+NOT_STARTED = "Not started. Approve it again when you are ready."
 MAX_REPLIES_PER_CYCLE = 20
 MAX_ACKS_PER_DAY = 30
 MAX_ITEMS = 60
@@ -521,8 +527,12 @@ def _read_state(path: Path) -> dict:
     echo = data.get("echo")
     if (isinstance(echo, dict) and isinstance(echo.get("item"), str) and echo["item"] in state["items"] and echo.get("op") == "approve"
             and _num(echo.get("expires"))
-            and _text(echo.get("name"), 60) and (echo.get("armed_at") is None or _num(echo.get("armed_at")))):
+            and _text(echo.get("name"), 60) and (echo.get("armed_at") is None or _num(echo.get("armed_at")))
+            # a note that cannot be restored as it was drops the whole confirmation, never just the note
+            and (echo.get("note") is None or (_text(echo["note"], MAX_NOTE_CHARS) and echo["note"]))):
         state["echo"] = {k: echo.get(k) for k in ("item", "name", "op", "expires", "armed_at")}
+        if echo.get("note"):
+            state["echo"]["note"] = echo["note"]
     return state
 
 
@@ -811,10 +821,14 @@ def parse_reply(text, names: set) -> Optional[dict]:
     return {"target": target, "verdict": verdict, "condition": data["condition"], "confidence": float(conf)}
 
 
+def _one_line(text) -> str:
+    return re.sub(r"\s+", " ", _CONTROL.sub(" ", str(text or ""))).strip()
+
+
 def clean_reply(text) -> str:
     """One bounded line. A reply longer than the limit keeps a visible truncation mark, so a bare 'yes' followed by a long
     qualification can never be cut down to a bare 'yes'."""
-    collapsed = re.sub(r"\s+", " ", _CONTROL.sub(" ", str(text or ""))).strip()
+    collapsed = _one_line(text)
     return collapsed if len(collapsed) <= MAX_REPLY_CHARS else collapsed[:MAX_REPLY_CHARS - 1] + "…"
 
 
@@ -858,6 +872,128 @@ _VERB_RANGE = re.compile(rf"^\s*(?:please\s+)?{_VERBS}\s+(?:to\s+|for\s+|on\s+)?
 _BARE_RANGE = re.compile(rf"^{_RANGE}$", re.I | re.A)
 
 
+# A yes with a note: "approve P2, but ..." (one label) or "yes but ..." (none). Matched on the owner's UNCUT, unrewritten
+# words, so a note is exactly what was typed (the zero-for-O reading applies to the label only).
+_NOTE_LABELLED = re.compile(
+    r"^(?:please )?(?:approve|yes) #?(?P<label>[a-z][0-9]{1,5}|0[0-9]{1,2})"
+    r"(?: ?[,\u2013\u2014-]| ?\.(?![0-9])| (?=(?:but|and|with|please)\b)) ?(?P<note>\S.*)$", re.I)
+_NOTE_BARE = re.compile(r"^(?:yes|approve)(?: ?[,.\u2013\u2014-]+ ?| )(?P<note>but\b[\W_]*[^\W_].*)$", re.I)
+_COURTESY = re.compile(r"(?:(?:please|thanks|thank you|mate)\b[\s,.!]*)+", re.I)
+# The closed list of words that limit WHEN or WHETHER to start, and the openings that take the yes back.
+_NOTE_LIMIT = re.compile(
+    r"\b(?:if|unless|until|once|when|first|before|after|wait|hold|not\s+yet|not\s+now|provided|as\s+long\s+as|subject\s+to|"
+    r"later|yet|tomorrow|tonight|next\s+week|next\s+month|(?:mon|tues|wednes|thurs|fri|satur|sun)day|defer|postpone|snooze|"
+    r"pause|stop|cancel|don'?t|do\s+not|never\s*mind)\b", re.I)
+_NOTE_RETRACTS = re.compile(r"(?:no|nope|not|actually)\b", re.I)
+_LABEL_TOKEN = re.compile(r"(?<!\w)#?((?:[a-z]|0)[0-9]{1,5})(?!\w)", re.I)
+
+
+def _limits_start(note: str) -> bool:
+    flat = re.sub("[\u2018\u2019\u02bc]", "'", note)           # phones type a curly apostrophe
+    opening = re.sub(r"^(?:(?:but|and|please)\b|\W)+", "", flat, flags=re.I)
+    return bool(_NOTE_LIMIT.search(flat) or _NOTE_RETRACTS.match(opening))
+
+
+def _another_decision(note: str, item: dict, open_items: list) -> bool:
+    """True when the words after the label are not a note: more labels or numbers ("approve P2 and P3 but ..."), a label of
+    another open request, or nothing at all beyond a joining word."""
+    bare = re.sub(r"^(?:(?:but|and|with|please)\b|\W)+", "", note, flags=re.I)
+    others = {str(i.get("label") or "").lower() for i in open_items if i is not item}
+    return bool(_LABEL_TOKEN.match(bare)
+                or not re.sub(r"#?\b[a-z]?[0-9]+\b|\b(?:and|too|also|as|well)\b|\W+", "", bare, flags=re.I)
+                or any(re.sub(r"^0", "o", token.lower()) in others for token in _LABEL_TOKEN.findall(note)))
+
+
+def _is_list(text: str) -> bool:
+    """Several labelled decisions and nothing else, whether or not there are too many to apply."""
+    parts = [p.strip() for p in _SPLIT.split(zero_as_o(text)) if p and p.strip()]
+    return len(parts) > 1 and all(any(grammar.match(p) for grammar in (_VERB_RANGE, _BARE_RANGE, _VERB_FIRST, _LABEL_FIRST,
+                                                                       _BARE_LABEL)) for p in parts)
+
+
+def echo_text(item: dict, note: Optional[str] = None) -> str:
+    """The one-step restatement of an approval."""
+    line = plain(item.get("card_line") or item["name"], 60)
+    tag = f" [{item['label']}]" if item.get("label") else ""
+    noted = f' With your note: "{note}".' if note else ""
+    return f"Understood: approve {item['name']}{tag} ({line}).{noted} Reply yes to confirm."
+
+
+def approved_text(item: dict, note: Optional[str] = None) -> str:
+    """The confirmation of a stored approval."""
+    name = (item.get("name") or "it") + (f" ({item['label']})" if item.get("label") else "")
+    noted = f' Your note goes with it: "{note}".' if note else ""
+    return f"Approved: {name}. Agents can start it.{noted}"
+
+
+def _shows_whole(note: str, item: dict) -> bool:
+    """True when both the echo and the confirmation would reach the phone with the note exactly as written."""
+    return plain(note, MAX_SAY_CHARS) == note and all(
+        outbound_ok(message) and note in plain(message, MAX_SAY_CHARS)
+        for message in (echo_text(item, note), approved_text(item, note)))
+
+
+def _note_refusal(note: str, item: dict, open_items: list, cut: bool) -> Optional[tuple]:
+    """(answer, log outcome) when this approval with a note must approve nothing."""
+    if cut:
+        return ("I read an approval with a note, but your message was too long and got cut, so nothing is approved. "
+                f"Send it again with a note of at most {MAX_NOTE_CHARS} characters.", "hint")
+    if _limits_start(note):
+        return NOT_STARTED, "not_started"
+    label = item.get("label") or item["name"]
+    if item.get("kind") != "approval":
+        return f"I read a note, but {label} cannot carry one, so nothing is approved. Reply approve {label} on its own.", "hint"
+    if _another_decision(note, item, open_items):
+        return ("I read an approval with a note that looks like another decision, so nothing is approved. "
+                "Send one label with your note, or a plain list of labelled decisions.", "hint")
+    if len(note) > MAX_NOTE_CHARS:
+        return (f"I read an approval with a note of more than {MAX_NOTE_CHARS} characters, so nothing is approved. "
+                "I never shorten a note: send it again shorter.", "hint")
+    if not _shows_whole(note, item):
+        return ("I read an approval with a note I cannot show back whole, so nothing is approved. "
+                "Leave out links, paths, file names and long codes, then send it again.", "hint")
+    return None
+
+
+def _noted_approval(whole: str, open_items: list, msg_time: Optional[float]) -> Optional[dict]:
+    """An approval with a note, read by CODE. None when the words are not one of the two forms."""
+    labelled = _NOTE_LABELLED.match(whole)
+    match = labelled or _NOTE_BARE.match(whole)
+    if not match or _is_list(whole):
+        return None
+    note = re.sub(r"^(?:[,.\u2013\u2014-]+ )+", "", match.group("note"))
+    if not re.search(r"[^\W_]", note):
+        return None
+    if labelled:
+        token = re.sub(r"^0", "O", labelled.group("label"))
+        found = _by_label(open_items, token)
+        if not found:
+            return {"say": f"I do not see {token.upper()} open here. Open here: {_labels_of(open_items)}.", "do": None}
+        if len(found) > 1:
+            return {"say": f"More than one request matches {token}. Use the full label, for example {found[0]['label']}.", "do": None}
+    else:
+        found = open_items
+        if len(found) != 1:
+            example = sorted(i.get("label") or i["name"] for i in found)[0]
+            return {"say": f"I read a yes with a note, but more than one request is open ({_clip(_labels_of(found), 90)}), so "
+                           f"nothing is approved. Send it again with the label, like: approve {example}, but ...",
+                    "do": None, "out": "which"}
+    item = found[0]
+    if msg_time is not None and item.get("sent_at") is not None and msg_time < int(item["sent_at"]):
+        return {"say": f"{item.get('label')} was sent again after your message, so I did not act on it. Read the latest and answer again.", "do": None}
+    protected = item.get("protected") is not False or item.get("kind") == "delegation"
+    if labelled and _COURTESY.fullmatch(note):                  # "approve P2, thanks" is a plain approval, not a note
+        return {"confirm": item} if protected else _decision("approve", item)
+    refusal = _note_refusal(note, item, open_items, cut=len(whole) > MAX_REPLY_CHARS)
+    if refusal:
+        return {"say": refusal[0], "do": None, "item": item["id"], "out": refusal[1]}
+    if protected or not labelled:                               # without a label the yes is always restated, with its note
+        return {"confirm": item, "note": note}
+    decided = _decision("approve", item)
+    decided["do"]["note"] = note
+    return decided
+
+
 def reply_formats() -> str:
     return ("Use 'approve O1', 'no O1', or 'later O1'. For details use 'O1?' or '@0049:3 O1'. "
             "You can copy 'approve O1: title' or name a batch like 'approve O1-O3' or 'approve P1,P3'.")
@@ -890,10 +1026,12 @@ def _title_matches(match: re.Match, item: dict) -> bool:
     return bool(title) and any(title == str(item.get(key) or "").strip().casefold() for key in ("name", "card_line"))
 
 
-def _direct(text: str, open_items: list, msg_time: Optional[float] = None) -> Optional[dict]:
+def _direct(text: str, open_items: list, msg_time: Optional[float] = None, raw: Optional[str] = None) -> Optional[dict]:
     """A reply that names its request by LABEL (letter and number) is read by CODE, never by a model. A decision applies at once,
     because the owner named the exact request, except an approval of a protected request (an unmarked one counts as
-    protected), which makes the usual one-step restatement. A bare number, or a yes/no/later without a label, never applies here."""
+    protected), which makes the usual one-step restatement. A bare number, or a yes/no/later without a label, never applies here.
+    An approval may carry a note (see _noted_approval), read from `raw`, the reply before it was cut; "yes but ..." without a
+    label is only ever restated."""
     titled = _TITLE_REPLY.match(text)
     m = titled or _VERB_FIRST.match(text) or _LABEL_FIRST.match(text)
     if m:
@@ -912,6 +1050,9 @@ def _direct(text: str, open_items: list, msg_time: Optional[float] = None) -> Op
             guidance = reply_formats() if titled else f"Open here: {_labels_of(open_items)}."
             return {"say": f"I do not see {m.group('label').upper()} open here. {guidance}", "do": None}
         return {"say": f"More than one request matches {m.group('label')}. Use the full label, for example {found[0]['label']}.", "do": None}
+    noted = _noted_approval(_one_line(text if raw is None else raw), open_items, msg_time)
+    if noted is not None:
+        return noted
     # A copied message reference with just a label asks for details. It carries no decision verb.
     m = _ASK_QUESTION.match(text) or _ASK_WORDS.match(text) or _REFERENCE_REPLY.match(text)
     if m:
@@ -999,15 +1140,15 @@ def _multi(text: str, open_items: list, msg_time: Optional[float] = None) -> Opt
     return {"say": None, "do": None, "dos": dos}
 
 
-def _echo(state: dict, item: dict, now_ts: float) -> str:
+def _echo(state: dict, item: dict, now_ts: float, note: Optional[str] = None) -> str:
     """Arm the one-step restatement for an approval (the caller arms it only after the message really reached the phone)."""
-    line = plain(item.get("card_line") or item["name"], 60)
-    state["echo"] = {"item": item["id"], "name": item["name"], "op": "approve", "expires": now_ts + ECHO_TTL_SECONDS, "armed_at": None}
-    tag = f" [{item['label']}]" if item.get("label") else ""
-    return f"Understood: approve {item['name']}{tag} ({line}). Reply yes to confirm."
+    state["echo"] = {"item": item["id"], "name": item["name"], "op": "approve", "expires": now_ts + ECHO_TTL_SECONDS, "armed_at": None,
+                     **({"note": note} if note else {})}
+    return echo_text(item, note)
 
 
-def interpret(text: str, state: dict, now_ts: float, parse: Callable, msg_time: Optional[float] = None) -> dict:
+def interpret(text: str, state: dict, now_ts: float, parse: Callable, msg_time: Optional[float] = None,
+              raw: Optional[str] = None) -> dict:
     """What a reply means, as an action for the caller to carry out. Pure apart from the injected `parse`.
 
     Returns {"say": reply text or None, "do": None or {...}}. `state["echo"]` is updated in place: a NEW echo is created
@@ -1027,7 +1168,8 @@ def interpret(text: str, state: dict, now_ts: float, parse: Callable, msg_time: 
         if _YES.match(text) or (named and named.group("a") and (not titled or _title_matches(titled, armed_item))
                                 and str(armed_item.get("label") or "").lower() == named.group("label").lower()):
             state["echo"] = None                               # a plain yes, or a yes that names the very request awaiting it, matched by CODE
-            return {"say": None, "do": {"op": echo["op"], "item": echo["item"], "confirmed": True}}
+            return {"say": None, "do": {"op": echo["op"], "item": echo["item"], "confirmed": True,
+                                        **({"note": echo["note"]} if echo.get("note") else {})}}
     # Anything else the owner says ends the pending confirmation, on EVERY path below: the confirming yes must be the
     # owner's very next message after the echo, so a later casual word can never approve something they stopped thinking about.
     state["echo"] = echo = None
@@ -1050,10 +1192,10 @@ def interpret(text: str, state: dict, now_ts: float, parse: Callable, msg_time: 
     names = {i["name"] for i in open_items} | {str(i["label"]).lower() for i in open_items if i.get("label")}
     if not open_items:
         return {"say": f"Nothing is waiting on you right now. {reply_formats()}", "do": None}
-    direct = _direct(text, open_items, msg_time)
+    direct = _direct(text, open_items, msg_time, raw)
     if direct is not None:
         if "confirm" in direct:
-            return {"say": _echo(state, direct["confirm"], now_ts), "do": None}
+            return {"say": _echo(state, direct["confirm"], now_ts, direct.get("note")), "do": None}
         return direct
     parsed = parse(text, open_items, echo)
     if parsed is None or parsed["verdict"] == "unclear" or parsed["confidence"] < 0.8:
@@ -1152,7 +1294,7 @@ def _say(channel, send_fn, state: dict, now_ts: float, text, health: Optional[di
     if not text:
         return False
     clean = outbound_ok(str(text))
-    body = plain(text, 300) if clean else "Done."                         # judged on what was written, not on what plain() leaves
+    body = plain(text, MAX_SAY_CHARS) if clean else "Done."                         # judged on what was written, not on what plain() leaves
     if not body:
         return False
     state["acks"] = [t for t in state["acks"] if now_ts - t < 86400]
@@ -1425,7 +1567,7 @@ def _cycle_locked(owner, channel, state_path, clock, gather, author, parse, appl
                 result = {"say": say, "do": None, "item": ids[0] if ids else None, "items": ids,
                           "out": out}
             else:
-                result = interpret(text, view, now_ts, parse, msg_time=message["time"])
+                result = interpret(text, view, now_ts, parse, msg_time=message["time"], raw=message["text"])
             if view is not state:
                 state.update({k: v for k, v in view.items() if k != "items"})      # every change the interpreter made (a hidden request's echo is cleared)
                 if hidden and (result["say"] or "").startswith("Nothing is waiting"):

@@ -23,6 +23,7 @@ ACTORS = ("owner", "advisor")
 DEFAULT_DEFER_DAYS = 7
 MAX_DEFER_DAYS = 30
 MAX_ACTIVE = 400
+MAX_NOTE_CHARS = 120                                        # the owner's own words on an approval; refused, never cut
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 _TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,120}\Z")
 _REPO = re.compile(r"[a-z][a-z0-9-]{0,40}\Z")
@@ -89,6 +90,10 @@ def _clean(value, limit: int) -> str:
     return re.sub(r"\s+", " ", text).strip()[:limit]
 
 
+def _valid_note(note) -> bool:
+    return isinstance(note, str) and bool(note) and _clean(note, MAX_NOTE_CHARS) == note
+
+
 def _stamp(value):
     try:
         when = datetime.fromisoformat(str(value))
@@ -109,8 +114,11 @@ def record(db, *, owner: str, kind: str, task_ref: str, task_id: str, scope_sha2
            rationale: str = "", model: str | None = None, package: str | None = None,
            reply_digest: str | None = None, defer_days: int | None = None, commit: bool = True,
            card_revision: str | None = None, owner_gate_class: str | None = None,
-           confirmation_id: str | None = None) -> str:
-    """Store one decision and supersede any earlier active decision for the same card. Returns the row id."""
+           confirmation_id: str | None = None, note: str | None = None) -> str:
+    """Store one decision and supersede any earlier active decision for the same card. Returns the row id.
+
+    `note` is the owner's own words narrowing an approval. It is only stored on an owner approval bound to a card
+    revision, exactly as given."""
     from core.database import RoutingDecision
     from sqlalchemy.exc import IntegrityError
     from src import estate_router
@@ -136,6 +144,12 @@ def record(db, *, owner: str, kind: str, task_ref: str, task_id: str, scope_sha2
         raise LedgerError("via is malformed")
     if actor == "advisor" and not (isinstance(model, str) and _MODEL.match(model)):
         raise LedgerError("an advisor decision must name its model")
+    if note is not None:
+        if kind != "approval" or actor != "owner" or not binding:
+            raise LedgerError("a note requires an owner approval of a card revision")
+        if not _valid_note(note):
+            raise LedgerError("note is malformed or too long")
+        binding["note"] = note
     row_id = str(uuid.uuid4())
     if confirmation_id is not None:
         if kind != "approval" or actor != "owner" or not commit or not isinstance(confirmation_id, str) or not confirmation_id:
@@ -237,6 +251,18 @@ def approved_cards(db, owner: str) -> frozenset:
         and isinstance(d.get("card_revision"), str) and _HEX64.fullmatch(d["card_revision"])
         and "owner_gate_class" in d and (d["owner_gate_class"] is None or isinstance(d["owner_gate_class"], str))
     )
+
+
+def approved_note(db, owner, repo, task_id, scope_sha256, card_revision, owner_gate_class) -> str | None:
+    """The note of the approval in force that matches all five binding fields, or None."""
+    if card_revision is None:
+        return None
+    for d in active(db, owner, task_id=task_id):
+        if (_repo_of(d) == repo and d.get("kind") == "approval" and d.get("actor") == "owner"
+                and d.get("scope_sha256") == scope_sha256 and d.get("card_revision") == card_revision
+                and "owner_gate_class" in d and d["owner_gate_class"] == owner_gate_class and _valid_note(d.get("note"))):
+            return d["note"]
+    return None
 
 
 def retire_stale_approval(db, owner, repo, task_id, scope, revision, gate) -> bool:

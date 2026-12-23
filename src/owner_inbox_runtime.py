@@ -363,6 +363,9 @@ def apply_factory(owner: str):
             item = items.get(do.get("item"))
             if item is None or item.get("state") != "open":
                 return "That is no longer waiting.", "stale"
+            note = do.get("note")
+            if note is not None and (op != "approve" or item["kind"] != "approval"):
+                return None, "error"                      # a note only ever narrows the approval of a card
             if item["kind"] == "fix_round_limit":
                 notice = next((candidate for candidate in _fix_round_notices(db, owner)
                                if all(candidate[key] == item.get(key) for key in ("task_id", "task_ref", "scope"))), None)
@@ -421,13 +424,13 @@ def apply_factory(owner: str):
                                               f"reply:{item['task_ref']}:{item.get('fp')}:{digest}")
             ledger.record(db, owner=owner, kind=kinds[op], task_ref=item["task_ref"], task_id=item["task_id"],
                           scope_sha256=item["scope"], actor="owner", via="phone-reply", reply_digest=digest,
-                          rationale="owner reply on the phone", **binding)
+                          rationale="owner reply on the phone", note=note, **binding)
             _cache["value"] = None
             name = (item.get("name") or "it") + (f" ({item['label']})" if item.get("label") else "")
             if item["kind"] == "delegation":
                 return ("Done: an Opus advisor can now approve routine work. Say 'stop advisor approvals' to undo."
                         if op == "approve" else ("Okay, you keep approving." if op == "decline" else "Okay, I will ask again in a week.")), "done"
-            return {"approve": f"Approved: {name}. Agents can start it.", "decline": f"Declined: {name}. I will not ask again unless it changes.",
+            return {"approve": inbox.approved_text(item, note), "decline": f"Declined: {name}. I will not ask again unless it changes.",
                     "defer": f"Okay, I will ask about {name} again in a week."}[op], "done"
         except ledger.ConfirmationConsumed:
             db.commit()
