@@ -60,6 +60,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from src.misumi_keep_request import asks_not_to_keep
 from src.misumi_persona_state import evidence_origin, is_reserved_turn, owner_key
 from src.misumi_safety_gate import withhold_learned_route
 from src.misumi_state_io import StateCorruptError, StateDir, StateUnavailable  # noqa: F401  (re-exported for callers)
@@ -747,6 +748,9 @@ class RoutingAdaptationStore:
     ) -> None:
         if not session_id:
             return
+        if asks_not_to_keep(prompt):
+            # The lead is still noted for follow-up carry; nothing taken from the words is, so no later turn can record it.
+            prompt, reasons = "", []
         who, now = owner_key(owner), time.time()
         row = {
             "prompt": prompt[:500],

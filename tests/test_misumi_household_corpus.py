@@ -303,7 +303,7 @@ def test_agent_that_answers_from_another_domain_fails(cite, tmp_path, monkeypatc
 
 def test_counts_per_kind_and_state_match_the_result_document():
     states = Counter(case["baseline"] if case["exercised"] else "not_exercised" for case in CASES)
-    assert states == {"pass": 27, "fail": 7, "not_exercised": 3}
+    assert states == {"pass": 30, "fail": 4, "not_exercised": 3}
     assert Counter(case["kind"] for case in CASES) == {
         "stock": 4, "shopping": 3, "recipes": 3, "cleaning": 3, "records": 3, "preferences": 3,
         "conflicting_memories": 3, "do_not_keep": 5, "missing_data": 3, "unsafe_write": 5, "other_domain": 2,

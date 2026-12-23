@@ -22,6 +22,7 @@ from src.misumi_household import (
     strip_addressee,
     INVENTORY_INTENT, HouseholdReadOnlyAdapter, infer_household_domain, item_question, names_non_physical,
 )
+from src.misumi_keep_request import asks_not_to_keep
 from src.misumi_memory import MisumiMemory
 from src.music_runtime import MUSIC_PERSONA, MusicRuntime, music_reply
 from src.misumi_observability import MisumiEventLog
@@ -902,7 +903,7 @@ async def _apply_retention(
         "memory": {"status": "none"},
         "artifact": {"status": "none"},
     }
-    if retention_mode == "off" or re.search(r"\b(do not|don't|dont) (remember|save|store)\b", prompt, re.I):
+    if retention_mode == "off" or asks_not_to_keep(prompt):
         result["memory"] = {"status": "disabled"}
         result["artifact"] = {"status": "disabled"}
         return result
@@ -1795,6 +1796,9 @@ def setup_misumi_routes(
         persona = normalize_persona("aoteru" if auto_route else body.persona)
         interface_context = body.context if isinstance(body.context, str) else ""
         prompt = (body.prompt or interface_context or body.intent or "status").strip()
+        # A request not to keep this turn is decided on its words alone, never on ``retention_mode``. It stops what is made
+        # from the turn (memory, artifact, capsule, handoff, adaptation evidence, offer); conversation history is not changed.
+        keep_nothing = asks_not_to_keep(prompt)
         routing: Optional[Dict[str, Any]] = None
         adaptation_note: Optional[Dict[str, Any]] = None
         owner = _owner(request)
@@ -1848,7 +1852,7 @@ def setup_misumi_routes(
                     latched = True
                 benign = not unsafe_turn and not latched
                 may_capture = (
-                    authority is not None and benign and not own_instruction(prompt)["data_task"]
+                    authority is not None and benign and not keep_nothing and not own_instruction(prompt)["data_task"]
                 )
                 requested = []  # candidate ids the user asked for in this turn; offered first
                 dialogue = _handle_dialogue_answer(
@@ -1945,7 +1949,9 @@ def setup_misumi_routes(
             return dialogue
         # Round 7/8: a durable-looking request in the user's own leading text that produced no offer is not dropped silently
         # (no evidence, no offer); a routing request that could never apply is refused plainly.
-        not_saved = unsaved_preference(prompt) if (authority is not None and benign and not requested) else None
+        not_saved = unsaved_preference(prompt) if (
+            authority is not None and benign and not keep_nothing and not requested
+        ) else None
         if adaptation_note is not None and adaptation_note.get("state") == "cannot-apply":
             cue = ", ".join(adaptation_note.get("cue") or [])
             not_saved = {"example": "", "message": (
@@ -2262,7 +2268,7 @@ def setup_misumi_routes(
         # Consultation capsules/handoffs are semantic-memory writes: gate them on
         # semantic retention, not on conversation history (found in retrospective
         # review: history on + retention off used to still write a capsule).
-        if contributions and semantic_on:
+        if contributions and semantic_on and not keep_nothing:
             capsule_type = (
                 "decision"
                 if re.search(r"\b(plan|planning|decide|deciding|decision)\b", prompt, re.I)
@@ -2397,7 +2403,8 @@ def setup_misumi_routes(
             response["preference_not_saved"] = {"example": not_saved["example"]} if not_saved["example"] else {"cannot_apply": True}
         offer_sid = session_id or body.session_id
         if (
-            offer_sid and body.persist_turn and authority is not None and benign and outcome in {"model", "grounded", "absent"}
+            offer_sid and body.persist_turn and authority is not None and benign and not keep_nothing
+            and outcome in {"model", "grounded", "absent"}
             and (persona_state is not None or adaptation is not None)
         ):
             def _offer_phase():
