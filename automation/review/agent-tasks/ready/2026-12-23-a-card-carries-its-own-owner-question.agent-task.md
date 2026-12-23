@@ -100,23 +100,20 @@ agents may change, what is recommended, what no means and what it costs. No mode
 4. `_package`: with nine clean fields, build the message by code and do not call the author model. Title, in ASCII:
    `<label> - <repository in words> - <owner reason in two or three words>`, with words for every value of
    `OWNER_GATE_CLASSES` and `WIP_PROTECTED_GATES`. Body lines in this order: the question; `YES:`; `RISK:`; `UNDO:`; `SCOPE:`
-the full text of `scope_line`, never cut; `WHY YOU:` the full text of `why_you`, never cut; `CARD SAYS:` the
-   recommendation and its reason; `NO:`; `COST:`; `BEFORE:`, with
-   the answer date on the same line when there is one; the reply line, which also says that a note may follow a yes.
-   It is `CARD SAYS`, not Opus: nothing here checks who wrote it.
+   the full text of `scope_line`, never cut; `WHY YOU:` the full text of `why_you`, never cut; `CARD SAYS:` the
+   recommendation and its reason; `NO:`; `COST:`; `BEFORE:`, with the answer date on the same line when there is one; the
+   reply line, which also says that a note may follow a yes. It is `CARD SAYS`, not Opus: nothing here checks who wrote it.
 5. A destructive card keeps the forced undo text, whatever its block says. A protected card keeps the second yes.
 6. `BEFORE:` comes from the owner ledger by code: the owner's last decision on the same task and its date, or "nothing
-found". Read `listing()` up to its maximum, matched on the task reference, with owner rows only, revoked and superseded
-   ones included, because an edit revokes an approval
-   and this line exists to show repeats. It never quotes the owner.
+   found". Read `listing()` up to its maximum, matched on the task reference, with owner rows only, revoked and superseded
+   ones included, because an edit revokes an approval and this line exists to show repeats. It never quotes the owner.
 7. When a field is wrong, or the whole message fails `fifteen_second_ok`, send today's message instead and log the names of
    the wrong fields once per card revision. No question is held back in this increment. Do not raise `PACKAGE_FORMAT`.
 8. Tests: the exact message for one full card; the author model is not called for it; each wrong field, one by one, gives
    today's message and is named in the log; YAML booleans and dates; a block of the wrong type; a `**` scope is shown as the
-whole repository; a scope text that does not fit gives today's message; a path that governs the agents shows its `WHY YOU`
-   warning; forced undo; every owner class has title words;
-   `BEFORE:` with an approval, a revoked approval, a decline and nothing; the second yes; a card without the block is
-   unchanged.
+   whole repository; a scope text that does not fit gives today's message; a path that governs the agents shows its
+   `WHY YOU` warning; forced undo; every owner class has title words; `BEFORE:` with an approval, a revoked approval, a
+   decline and nothing; the second yes; a card without the block is unchanged.
 9. Run only the test files named in this card and `tests/test_owner_inbox.py`. The controller runs the full suite.
 
 ## Done when
