@@ -3,7 +3,7 @@ artifact_type: agent-task
 task_schema: agent-task/v2
 task_id: 2026-12-22-owner-yes-with-a-note
 title: "A yes with a note is a real answer, and the note reaches the worker and the reviewer"
-status: ready
+status: "done"
 priority: critical
 task_type: implementation
 created_by: operator-directed-claude-code
@@ -57,6 +57,24 @@ related_tasks:
   - 2026-12-22-ask-the-owner-only-for-named-reasons
   - 2026-11-29-mobile-complete-owner-surface
 notes: "On 2026-12-22 two answers of this kind failed: one lost its condition and the other was not understood. Approved in the Opus review of the same day as the second increment."
+verification_evidence:
+  - result: "pass"
+    commit_sha: "ee4bfbfa0a7e2378df96429ea309941a71ea20ec"
+    ref: "lab run_suite_sharded for odysseus#468 at its merged head f22bc62e: 11780 passed, 0 failed, on dev 23d71c87; diff check and secret scan clean. The merged head f22bc62e adds the review fixes to this delivery."
+    verified_by: "controller (claude-opus-5-6 session), 2026-12-23"
+review_evidence:
+  - ref: "opus-pr468-f22bc62e-20261223"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "ee4bfbfa0a7e2378df96429ea309941a71ea20ec"
+    execution_id: "6d590aec-d21f-4099-a462-39217ddc434f"
+    verdict: "approve"
+    summary: "Opus on PR #468: SECURITY: CLEAR, MERGE: YES, card accepted. The verdicts are in the pull request's review record."
+acceptance_evidence:
+  - accepted_by: "Opus (claude-opus-5-6), 2026-12-23, under AGENTS.md Decision authority"
+    execution_id: "6d590aec-d21f-4099-a462-39217ddc434f"
+    commit_sha: "ee4bfbfa0a7e2378df96429ea309941a71ea20ec"
+    merge_sha: "e99ee3404917115ed9b2062d6f168b8f5e5c2f2b"
+    ref: "PR #468, deployed 2026-12-23T04:12Z. Writer claude-sonnet-5-6. GLM-5.3 reviewed as same-family GLM while Codex was out of usage until 2026-12-27T14:48:27Z; one Sol check of the merged commit is owed."
 ---
 
 # A yes with a note

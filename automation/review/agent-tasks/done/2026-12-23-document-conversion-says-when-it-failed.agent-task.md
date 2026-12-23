@@ -3,7 +3,7 @@ artifact_type: agent-task
 task_schema: agent-task/v2
 task_id: 2026-12-23-document-conversion-says-when-it-failed
 title: "Document conversion says when it failed, and converts local files only"
-status: ready
+status: "done"
 priority: high
 task_type: implementation
 created_by: operator-directed-claude-code
@@ -55,6 +55,24 @@ handoff_model: independent-qualified-provider
 supersedes:
   - 2026-07-27-markitdown-extraction-backend-pilot
 notes: "Replaces the July pilot card, which the operator approved on 2026-12-22. The writer's step 0 found that the converter is already an optional dependency and that the adapter is in src/. Narrowed by claude-opus-5-6 on 2026-12-23."
+verification_evidence:
+  - result: "pass"
+    commit_sha: "c83b09a5ecaa07acceda59f90e915f4d467d3dd6"
+    ref: "lab run_suite_sharded for odysseus#471 at its merged head c83b09a5: 11805 passed, 0 failed, on dev 4b049f83; diff check and secret scan clean."
+    verified_by: "controller (claude-opus-5-6 session), 2026-12-23"
+review_evidence:
+  - ref: "opus-pr471-c83b09a5-20261223"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "c83b09a5ecaa07acceda59f90e915f4d467d3dd6"
+    execution_id: "9e3e2bca-30f7-40ab-8e1d-936ef5bcf427"
+    verdict: "approve"
+    summary: "Opus on PR #471: SECURITY: CLEAR, MERGE: YES, card accepted. The verdicts are in the pull request's review record."
+acceptance_evidence:
+  - accepted_by: "Opus (claude-opus-5-6), 2026-12-23, under AGENTS.md Decision authority"
+    execution_id: "9e3e2bca-30f7-40ab-8e1d-936ef5bcf427"
+    commit_sha: "c83b09a5ecaa07acceda59f90e915f4d467d3dd6"
+    merge_sha: "62ce8b54d841e7adfc7085d9024d4d0d48fe6747"
+    ref: "PR #471, deployed 2026-12-23T07:51Z. Writer claude-sonnet-5-6. GLM-5.3 reviewed as same-family GLM while Codex was out of usage until 2026-12-27T14:48:27Z; one Sol check of the merged commit is owed."
 ---
 
 # Document conversion says when it failed

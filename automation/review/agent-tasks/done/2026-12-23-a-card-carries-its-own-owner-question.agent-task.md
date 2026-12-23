@@ -3,7 +3,7 @@ artifact_type: agent-task
 task_schema: agent-task/v2
 task_id: 2026-12-23-a-card-carries-its-own-owner-question
 title: "A card carries its own complete question to the owner, and code shows it word for word"
-status: ready
+status: "done"
 priority: critical
 task_type: implementation
 created_by: operator-directed-claude-code
@@ -54,6 +54,24 @@ related_tasks:
   - 2026-12-22-ask-the-owner-only-for-named-reasons
   - 2026-12-22-owner-yes-with-a-note
 notes: "Operator, 2026-12-22: the text they are given to decide is hard to interpret and lacks the needed data. Fourth increment of the Opus plan of that day, first half. The second half stops incomplete questions, with a repair route, and removes the old message path."
+verification_evidence:
+  - result: "pass"
+    commit_sha: "56ece76cab7ea03d86031ea4a27afe161d3f7ad4"
+    ref: "lab run_suite_sharded for odysseus#475 at its merged head 56ece76c: 11972 passed, 0 failed, on dev 5d89c4c8; diff check and secret scan clean."
+    verified_by: "controller (claude-opus-5-6 session), 2026-12-23"
+review_evidence:
+  - ref: "opus-pr475-56ece76c-20261223"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "56ece76cab7ea03d86031ea4a27afe161d3f7ad4"
+    execution_id: "74a62ed4-a615-4cbe-836f-f4228b265e6b"
+    verdict: "approve"
+    summary: "Opus on PR #475: SECURITY: CLEAR, MERGE: YES, card accepted. The verdicts are in the pull request's review record."
+acceptance_evidence:
+  - accepted_by: "Opus (claude-opus-5-6), 2026-12-23, under AGENTS.md Decision authority"
+    execution_id: "74a62ed4-a615-4cbe-836f-f4228b265e6b"
+    commit_sha: "56ece76cab7ea03d86031ea4a27afe161d3f7ad4"
+    merge_sha: "7cc5c7a99db52b04613af26f56de38ba72b793a1"
+    ref: "PR #475, merged; deployment follows. Writer claude-sonnet-5-6. GLM-5.3 reviewed as same-family GLM while Codex was out of usage until 2026-12-27T14:48:27Z; one Sol check of the merged commit is owed."
 ---
 
 # A card carries its own question to the owner

@@ -3,7 +3,7 @@ artifact_type: agent-task
 task_schema: agent-task/v2
 task_id: 2026-12-23-misumi-does-not-keep-what-it-is-asked-not-to-keep
 title: "Misumi does not keep what it is asked not to keep"
-status: ready
+status: "done"
 priority: critical
 task_type: implementation
 created_by: operator-directed-claude-code
@@ -54,6 +54,24 @@ handoff_model: independent-qualified-provider
 related_tasks:
   - 2026-12-23-misumi-household-evaluation-corpus
 notes: "Found by the household corpus (cases nokeep-03, nokeep-04 and nokeep-05). It concerns everyone who speaks to Misumi, so it goes first."
+verification_evidence:
+  - result: "pass"
+    commit_sha: "0785105415504d32e70a10f760fef327706689c4"
+    ref: "lab run_suite_sharded for odysseus#474 at its merged head 5cd49fa0: 12070 passed, 0 failed, on dev 5d89c4c8; diff check and secret scan clean. The merged head 5cd49fa0 adds the review fixes to this delivery."
+    verified_by: "controller (claude-opus-5-6 session), 2026-12-23"
+review_evidence:
+  - ref: "opus-pr474-5cd49fa0-20261223"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "0785105415504d32e70a10f760fef327706689c4"
+    execution_id: "93ddd292-5069-44c7-beaa-98e8fc71e4aa"
+    verdict: "approve"
+    summary: "Opus on PR #474: SECURITY: CLEAR, MERGE: YES, card accepted. The verdicts are in the pull request's review record."
+acceptance_evidence:
+  - accepted_by: "Opus (claude-opus-5-6), 2026-12-23, under AGENTS.md Decision authority"
+    execution_id: "93ddd292-5069-44c7-beaa-98e8fc71e4aa"
+    commit_sha: "0785105415504d32e70a10f760fef327706689c4"
+    merge_sha: "7fb9be8fb24acd4f98ebf97c2c274c7a74d0814d"
+    ref: "PR #474, deployed to the lab 2026-12-23T08:44Z; the household host is still owed. Writer claude-sonnet-5-6. GLM-5.3 reviewed as same-family GLM while Codex was out of usage until 2026-12-27T14:48:27Z; one Sol check of the merged commit is owed."
 ---
 
 # Misumi does not keep what it is asked not to keep
