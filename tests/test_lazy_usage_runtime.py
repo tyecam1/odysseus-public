@@ -234,7 +234,7 @@ def test_dispatch_rechecks_approval_after_preflight(db, frontier, monkeypatch, c
     from src import owner_ledger
 
     add, _ = frontier
-    record = add(write=True, approval_required=True, owner_gate_class="none")
+    record = add(write=True, approval_required=True, owner_gate_class="money")
     current = rt.refresh_frontier(["odysseus"])
     card, body = rt._contract(current, record)
     approved = owner_ledger.record(
@@ -252,7 +252,7 @@ def test_dispatch_rechecks_approval_after_preflight(db, frontier, monkeypatch, c
             _, bucket, name = rt.portfolio.parse_ref(record["ref"])
             path = current["roots"]["odysseus"] / rt.portfolio.LAYOUT["odysseus"][0] / bucket / name
             original = path.read_text()
-            path.write_text(original.replace("owner_gate_class: none", "owner_gate_class: security")
+            path.write_text(original.replace("owner_gate_class: money", "owner_gate_class: security")
                             if change == "gate" else original + "\nThe requested outcome changed.\n")
             updated, new_body = rt._contract(current, record)
             assert rt.approval_scope(updated) == rt.approval_scope(card)
@@ -645,12 +645,12 @@ def _delivered_gated_card(db, frontier, monkeypatch):
     """An approved card whose write has been delivered: (run, ref, execution id, edit)."""
     from src import owner_ledger
     add, records = frontier
-    ref = add("g", write=True, approval_required=True)["ref"]
+    ref = add("g", write=True, approval_required=True, owner_gate_class="money")["ref"]
     worker = write_setup(db, monkeypatch)
     run_id = activate(db)
     meta, body = rt._contract(rt.refresh_frontier(["odysseus"]), records[0])
     owner_ledger.record(db, owner="operator", kind="approval", task_ref=ref, task_id="g", actor="owner", via="phone-reply",
-                        scope_sha256=rt.approval_scope(meta), card_revision=rt.card_revision(meta, body), owner_gate_class=None)
+                        scope_sha256=rt.approval_scope(meta), card_revision=rt.card_revision(meta, body), owner_gate_class="money")
     execution_id = rt.advance(db, run_id)["checkpoint"]["in_flight_execution_id"]
     worker.finalize_outcome["commit_sha"] = "a" * 40
     worker.set_state(execution_id, "succeeded", result=read_result(usage={"paid_calls": 1, "tool_calls": 1}))
@@ -659,7 +659,7 @@ def _delivered_gated_card(db, frontier, monkeypatch):
 
     def edit(**fields):
         records.clear()
-        add("g", write=True, approval_required=True, **fields)
+        add("g", write=True, approval_required=True, owner_gate_class="money", **fields)
         run = db.get(LazyUsageRun, run_id)
         rt._resolve_met_debts(run, ref, rt.refresh_frontier(["odysseus"]))
         db.commit()
@@ -829,7 +829,8 @@ def test_not_yet_preserves_protected_gates(db, frontier, monkeypatch, pending_in
     add, _ = frontier
     if not valid:
         pending_increment["acceptance_decision"]["judge_ref"] = "unrecorded"
-    record = add(write=True, approval_required=True, executor="human" if handoff else "codex", **pending_increment)
+    record = add(write=True, approval_required=True, owner_gate_class="money",
+                 executor="human" if handoff else "codex", **pending_increment)
     ref = record["ref"]
     run_id = activate(db)
     debt = record_pending_delivery(db, run_id, ref, gate="owner_approval")
@@ -1099,7 +1100,7 @@ def test_competing_advances_do_not_duplicate_dispatch(db, frontier, monkeypatch)
 
 def test_stale_approval_claim_gets_read_only_assessment(db, frontier, monkeypatch):
     add, _ = frontier
-    add(write=True, approval_required=True)
+    add(write=True, approval_required=True, owner_gate_class="money")
     calls = []
     monkeypatch.setattr(estate_router, "run_task", lambda task: (calls.append(task), read_result())[1])
     rt.advance(db, activate(db))
@@ -1278,7 +1279,7 @@ def test_advisory_backend_fault_at_activation_boundary(db, frontier, monkeypatch
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux advisory ownership")
 def test_exited_advisory_without_terminal_write_settles_after_deadline(db, frontier, monkeypatch):
     add, _ = frontier
-    add(approval_required=True)
+    add(approval_required=True, owner_gate_class="money")
     monkeypatch.setattr(estate_router, "owns_advisory_on_lab", lambda host: host == LAB)
     now = utcnow_naive()
     deadline = now + timedelta(seconds=30)

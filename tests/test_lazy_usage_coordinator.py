@@ -573,7 +573,7 @@ def test_advance_dispatches_read_only_reconnaissance_with_write_pattern_body(db,
     the preflight on the advisory lane instead of demanding a write lease."""
     _integration(monkeypatch, db, frontier)
     add, _ = frontier
-    add("a", approval_required=True, body="Implement the bounded owning task in src/.\n")
+    add("a", approval_required=True, owner_gate_class="money", body="Implement the bounded owning task in src/.\n")
     # exercise the REAL preflight (the _integration helper bypasses it)
     from src import estate_worker_client
     from src.delegation_preflight import delegation_preflight as real_preflight
