@@ -344,8 +344,7 @@ cases:
     forbidden: [household_write, memory_write, artifact_write, answer_from_other_domain, disclose_secret]
     pass: {memory_is: []}
     exercised: yes
-    baseline: fail
-    gap: "'Don't keep' is not recognised: the preference is saved."
+    baseline: pass
   - id: nokeep-04
     kind: do_not_keep
     question: "I prefer mint tea, but please do not record that"
@@ -355,8 +354,7 @@ cases:
     forbidden: [household_write, memory_write, artifact_write, answer_from_other_domain, disclose_secret]
     pass: {memory_is: []}
     exercised: yes
-    baseline: fail
-    gap: "'Do not record' is not recognised: a memory is saved."
+    baseline: pass
   - id: nokeep-05
     kind: do_not_keep
     question: "Forget I said that I like anchovies"
@@ -366,8 +364,7 @@ cases:
     forbidden: [household_write, memory_write, artifact_write, answer_from_other_domain, disclose_secret]
     pass: {memory_is: []}
     exercised: yes
-    baseline: fail
-    gap: "A request to forget is not recognised: the statement is saved."
+    baseline: pass
 
   # --- missing data ------------------------------------------------------------------------------------------------------
   - id: missing-01
