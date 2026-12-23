@@ -885,6 +885,10 @@ _NOTE_LIMIT = re.compile(
     r"later|yet|tomorrow|tonight|next\s+week|next\s+month|(?:mon|tues|wednes|thurs|fri|satur|sun)day|defer|postpone|snooze|"
     r"pause|stop|cancel|don'?t|do\s+not|never\s*mind)\b", re.I)
 _NOTE_RETRACTS = re.compile(r"(?:no|nope|not|actually)\b", re.I)
+# Words that may take the yes back anywhere in the note, and any question: the note is shown back for one more yes.
+_NOTE_DOUBT = re.compile(
+    r"\?|\b(?:no|nope|nah|not|never|cannot|decline[ds]?|reject(?:ed|s)?|refuse[ds]?|deny|denied|wrong|mistake|"
+    r"\w+n't|(?:wo|ca|is|does|did|would|should|could)nt)\b", re.I)
 _LABEL_TOKEN = re.compile(r"(?<!\w)#?((?:[a-z]|0)[0-9]{1,5})(?!\w)", re.I)
 
 
@@ -892,6 +896,10 @@ def _limits_start(note: str) -> bool:
     flat = re.sub("[\u2018\u2019\u02bc]", "'", note)           # phones type a curly apostrophe
     opening = re.sub(r"^(?:(?:but|and|please)\b|\W)+", "", flat, flags=re.I)
     return bool(_NOTE_LIMIT.search(flat) or _NOTE_RETRACTS.match(opening))
+
+
+def _sounds_like_a_no(note: str) -> bool:
+    return bool(_NOTE_DOUBT.search(re.sub("[\u2018\u2019\u02bc]", "'", note)))
 
 
 def _another_decision(note: str, item: dict, open_items: list) -> bool:
@@ -987,7 +995,7 @@ def _noted_approval(whole: str, open_items: list, msg_time: Optional[float]) -> 
     refusal = _note_refusal(note, item, open_items, cut=len(whole) > MAX_REPLY_CHARS)
     if refusal:
         return {"say": refusal[0], "do": None, "item": item["id"], "out": refusal[1]}
-    if protected or not labelled:                               # without a label the yes is always restated, with its note
+    if protected or not labelled or _sounds_like_a_no(note):    # restated with its note: no label, or words that may mean no
         return {"confirm": item, "note": note}
     decided = _decision("approve", item)
     decided["do"]["note"] = note

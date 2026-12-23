@@ -33,6 +33,7 @@ Shown with the labels P36 and P37.
 | Reply | Answer |
 |---|---|
 | A note with a limiting word from the card's list, or starting no / nope / not / actually | `Not started. Approve it again when you are ready.` |
+| A note with a question mark, or with a word that may mean no (no, nah, not, never, cannot, any ...n't, decline, reject, refuse, deny, wrong, mistake) | The note is shown back and nothing is approved until a second `yes`, on any card. |
 | A reply cut at 400 characters | refused: too long and got cut |
 | A note over 120 characters | refused: never shortened |
 | A note with a path, link, file name or long code | refused: cannot be shown back whole |

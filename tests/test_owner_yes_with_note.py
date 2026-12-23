@@ -131,6 +131,26 @@ def test_limiting_words_match_whole_words_only(home):
 
 # ---- length and what can be shown
 
+@pytest.mark.parametrize("note", ["thanks but no", "I'd rather not", "decline", "nah", "oh actually no", "what is it?",
+                                  "I can\u2019t agree", "that would be a mistake", "but why now?"])
+def test_words_that_may_mean_no_are_shown_back_and_approve_nothing(home, note):
+    rig = Phone(home)
+    answer = rig.reply(f"approve P36, {note}")
+    assert note in answer and "yes" in answer.lower()
+    assert rig.applied == [] and rig.saved()["echo"]["note"] == note
+    assert [i["state"] for i in rig.saved()["items"].values()] == ["open", "open"]
+    rig.reply("no P36")
+    assert [d["op"] for d in rig.applied] == ["decline"]
+
+
+def test_a_harmless_note_with_a_no_in_it_needs_one_more_yes(home):
+    rig = Phone(home)
+    rig.reply("approve P36, but keep the draft, no tests")
+    assert rig.applied == []
+    rig.reply("yes")
+    assert rig.applied == [approval(rig, "P36", "but keep the draft, no tests")]
+
+
 def test_a_reply_of_450_characters_that_ends_in_a_limit_is_refused_as_cut(home):
     rig = Phone(home)
     head, tail = "approve P36, but ", " wait until friday"
