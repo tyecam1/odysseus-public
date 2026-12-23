@@ -11,7 +11,7 @@ execution_role: glm-flash coordinator
 reasoning_role: glm
 verification_role: codex
 related:
-  - "automation/review/agent-tasks/ready/2026-10-02-misumi-persona-growth-background-collaboration.agent-task.md"
+  - "automation/review/agent-tasks/blocked/2026-10-02-misumi-persona-growth-background-collaboration.agent-task.md"
   - "src/source_events.py"
   - "docs/aoteru-model-host-routing-contract.md"
   - "docs/aoteru-repository-ownership-trajectory.md"

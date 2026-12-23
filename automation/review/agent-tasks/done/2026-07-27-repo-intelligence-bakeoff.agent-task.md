@@ -3,7 +3,13 @@ artifact_type: agent-task
 task_schema: agent-task/v1
 task_id: 2026-07-27-repo-intelligence-bakeoff
 title: "Bake off RepoWise, Graphify and native repository intelligence"
-status: ready
+status: "superseded"
+closed_at: "2026-12-23T03:50:00+00:00"
+closure_note: >-
+  Closed without a run. Native search, git history and an existing graph compiler cover the need, and no recorded failure
+  shows they are insufficient. The card's script paths do not exist here, and one candidate has an unresolved licence
+  question. Reopen if a specific orientation failure is recorded. Decided by claude-opus-5-6 under AGENTS.md, Decision
+  authority.
 unblocked_evidence: automation/review/blocker-reconciliation/2026-11-09-odysseus-blocked-cards.md
 priority: medium
 task_type: platform-evaluation

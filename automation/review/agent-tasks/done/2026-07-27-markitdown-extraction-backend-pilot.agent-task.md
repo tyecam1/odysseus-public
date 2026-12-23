@@ -3,7 +3,13 @@ artifact_type: agent-task
 task_schema: agent-task/v1
 task_id: 2026-07-27-markitdown-extraction-backend-pilot
 title: "Pilot MarkItDown inside the governed extraction registry"
-status: ready
+status: "superseded"
+closed_at: "2026-12-23T03:50:00+00:00"
+closure_note: >-
+  Replaced by 2026-12-23-document-conversion-says-when-it-failed. The converter is already an optional dependency and its
+  adapter is in src/, outside this card's paths. The operator approved this card on 2026-12-22; the replacement is
+  narrower. The format comparison, HTML, provenance labels and the 0.1.9 question are not carried over. Decided by
+  claude-opus-5-6 under AGENTS.md, Decision authority.
 unblocked_evidence: automation/review/blocker-reconciliation/2026-11-09-odysseus-blocked-cards.md
 priority: medium
 task_type: extraction-backend-pilot

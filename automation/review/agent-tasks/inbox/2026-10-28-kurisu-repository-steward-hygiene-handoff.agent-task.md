@@ -49,7 +49,7 @@ inputs:
   - automation/review/agent-tasks/inbox/2026-09-19-capability-routed-parallel-project-orchestration.agent-task.md
   - automation/review/agent-tasks/inbox/2026-09-28-persistent-blocked-route-rerouting-long-horizon.agent-task.md
   - automation/review/agent-tasks/inbox/2026-10-01-provider-quota-health-in-routing-preflight.agent-task.md
-  - automation/review/agent-tasks/ready/2026-10-02-misumi-persona-growth-background-collaboration.agent-task.md
+  - automation/review/agent-tasks/blocked/2026-10-02-misumi-persona-growth-background-collaboration.agent-task.md
   - tyecam1/misumi@main:agents/core/operator-lelouch-lamperouge.md
   - tyecam1/misumi@main:docs/core/agent-personality-registry-v0.2.md
   - tyecam1/misumi@main:config/personas.yaml
