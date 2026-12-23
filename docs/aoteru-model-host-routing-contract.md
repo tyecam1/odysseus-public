@@ -623,6 +623,17 @@ eligible development task. On this condition the central Odysseus router must
 choose **GLM as the preferred alternative** for each eligible task role.
 Codex remains the preferred paid code worker when healthy; this does not
 create a second router or permanently pin providers inside task prompts.
+Read-only work goes to GLM first (operator, 2026-12-22): `config/routing.yaml`
+`lazy_usage_read_order` states a provider order for /lazyUsage reconnaissance and
+for evidence that writes nothing: `[glm, codex]`, in Odysseus only. It applies to
+a card whose `executor` is absent, empty or `policy-selected` and that has no
+`paid_provider`. The first provider that is qualified on the host, healthy and
+inside its stated usage window takes the card; if none is, the default order and
+its blockers apply. An evidence card that requires web, MCP, Zotero, a local
+model or a GPU does not go to GLM this way. An absent or malformed entry means
+the default order. Writes, review cards, cards that name a provider, other
+repositories and the coordinator lanes keep the order above. A GLM answer here is
+advice: it is never a review, an approval or a delivery.
 
 **Reconcile the current architecture before implementation.** As of the
 instruction date, GitHub PR #38 implements a **candidate-only** GLM provider

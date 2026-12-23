@@ -80,6 +80,13 @@ VERIFICATION_PASS_BASES = ("deterministic_gate",)
 HANDOFF_TASK_TYPES = frozenset({"human-approval", "human-handoff", "handoff"})
 EVIDENCE_TASK_TYPES = frozenset({"evidence-synthesis", "evidence-gathering", "evidence"})
 READ_ONLY_MODES = frozenset({"read-only", "read_only", "advisory"})
+# Kinds of work whose provider order config/routing.yaml may state (`lazy_usage_read_order`). Writes and reviews are
+# never on this list, and only providers whose advisory lane can read the repository may be named in an order.
+READ_ORDER_KINDS = ("reconnaissance", "evidence")
+READ_ORDER_PROVIDERS = frozenset({"glm", "codex"})
+UNNAMED_EXECUTORS = frozenset({"", "policy-selected"})
+# Tools that neither the Claude write sandbox nor the GLM reader (Read, Grep and Glob only) can supply.
+TOOL_REQUIREMENTS = ("requires_zotero_read", "requires_web", "requires_mcp", "requires_local_model", "requires_gpu")
 # Cross-activation memory. An unchanged revision is not re-dispatched while a
 # prior result is fresh; both windows expire, so a retry is never blocked forever.
 ADVISORY_REUSE_SECONDS = 86400
@@ -1184,8 +1191,7 @@ def _claude_write_fallback(task, meta, host):
 
     Only a provider-stated Codex usage limit leads here, never another Codex error. The scope, lease, worktree checks
     and finalisation are the lane's own and do not depend on the provider."""
-    if any(meta.get(key) is True for key in (
-            "requires_zotero_read", "requires_web", "requires_mcp", "requires_local_model", "requires_gpu")):
+    if any(meta.get(key) is True for key in TOOL_REQUIREMENTS):
         return None                    # its sandbox has no network, MCP server or model server, and no pinned snapshot
     alternate = {**task, "routing": {**task["routing"], "paid_provider": "claude"}}
     route = estate_router.resolve_route(alternate, record_decision=False)
@@ -1196,6 +1202,57 @@ def _claude_write_fallback(task, meta, host):
             or not estate_router.provider_allows_dispatch("claude").get("allowed")):
         return None
     return alternate
+
+
+def _read_order(kind, repo_id):
+    """The providers to try in turn for this kind of read-only work; empty means the router's own order."""
+    if kind not in READ_ORDER_KINDS:
+        return []
+    try:
+        entry = estate_router._load_yaml("routing")["lazy_usage_read_order"]
+        repos, order = entry["repos"], entry[kind]
+        if (isinstance(repos, list) and repo_id in repos and isinstance(order, list)
+                and all(provider in READ_ORDER_PROVIDERS for provider in order)):
+            return order
+    except Exception:                  # absent or malformed: nothing changes
+        pass
+    return []
+
+
+def _names_provider(meta):
+    """Whether the owner card says who runs it; an executor value this code does not know counts as a name."""
+    return bool(meta.get("paid_provider")) or str(meta.get("executor") or "").strip().lower() not in UNNAMED_EXECUTORS
+
+
+def _glm_ready(host_id):
+    """The worker's own launcher attestation: preflight and `run_task` refuse a GLM dispatch without it."""
+    from src.estate_worker_client import worker_health
+    try:
+        return bool((worker_health(host_id).get("glm") or {}).get("available"))
+    except WorkerTransportError:
+        return False
+
+
+def _first_read_provider(record, meta, kind, task):
+    """The first provider of the configured read order that can take this card now, or None."""
+    for provider in _read_order(kind, record["repo_id"]):
+        # A reconnaissance only reads the repository; an evidence card needs the tools it declares.
+        if provider == "glm" and kind == "evidence" and any(meta.get(key) is True for key in TOOL_REQUIREMENTS):
+            continue
+        route = estate_router.resolve_route(
+            {**task, "routing": {**task["routing"], "paid_provider": provider}}, record_decision=False)
+        selected = route.get("route") or {}
+        host = selected.get("host")
+        qualified = next((h for h in route.get("hosts_checked", []) if h.get("host_id") == host),
+                         {}).get("qualified_executors", [])
+        if (host and selected.get("executor") == "none" and provider in qualified
+                and _reviewer_allowed(record, meta, selected)
+                and (kind == "reconnaissance" or not _capability_blocker(meta, host, qualified))
+                and estate_router.provider_allows_dispatch(provider).get("allowed")
+                and not _usage_block(provider, False)
+                and (provider != "glm" or _glm_ready(host))):
+            return provider
+    return None
 
 
 def _assess(frontier, run, record, *, snapshot=None):
@@ -1242,6 +1299,11 @@ def _assess(frontier, run, record, *, snapshot=None):
         task["objective"] = (
             f"Produce the read-only evidence requested by {record['ref']} using only the owner card below. "
             "Report any missing inputs. Preserve the card's owner and verification gates.\n" + body)
+    if not write and not _names_provider(meta):
+        # With no usable provider the task is left as it was, so today's route and blockers apply.
+        explicit_provider = _first_read_provider(record, meta, kind, task)
+        if explicit_provider:
+            task["routing"]["paid_provider"] = explicit_provider
     route = estate_router.resolve_route(task, record_decision=False)
     selected = route.get("route") or {}
     if not _reviewer_allowed(record, meta, selected):

@@ -85,3 +85,11 @@ lazy_usage_coordinator:
   routine_lanes: [claude-sonnet, glm-flash, glm-standard]
   high_consequence_lanes: [claude-sonnet, glm-standard, glm-flash]
   min_paid_budget_remaining: 2  # leave room for one real task dispatch
+# Provider order for /lazyUsage work that only reads: reconnaissance, and evidence that writes nothing, on a card of a
+# listed repository that names no provider (src/lazy_usage_runtime.py). The first provider that is qualified, healthy
+# and inside its usage window takes the card. Only glm and codex may be listed. An absent or malformed entry keeps the
+# default order (config/models.yaml). Writes and reviews are never affected.
+lazy_usage_read_order:
+  reconnaissance: [glm, codex]
+  evidence: [glm, codex]
+  repos: [odysseus]
