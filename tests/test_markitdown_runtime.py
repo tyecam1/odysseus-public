@@ -1,4 +1,5 @@
 import builtins
+import zipfile
 
 import pytest
 
@@ -38,13 +39,24 @@ def test_convert_returns_none_when_dependency_missing(monkeypatch):
     assert convert_to_markdown("whatever.docx") is None
 
 
-def test_convert_returns_none_on_conversion_failure(monkeypatch):
+def test_convert_returns_none_on_conversion_failure(monkeypatch, tmp_path):
+    calls = []
+
     class Boom:
-        def convert(self, path):
+        def __init__(self, **kwargs):
+            pass
+
+        def convert_local(self, path):
+            calls.append(path)
             raise ValueError("bad file")
 
     monkeypatch.setattr("src.markitdown_runtime.load_markitdown", lambda: Boom)
-    assert convert_to_markdown("anything.docx") is None
+    # A real archive, so the failure comes from the converter and not the guard.
+    path = tmp_path / "anything.docx"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("word/document.xml", "<x/>")
+    assert convert_to_markdown(str(path)) is None
+    assert calls == [str(path)]
 
 
 def test_is_markitdown_format():

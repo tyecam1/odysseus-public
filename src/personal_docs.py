@@ -26,14 +26,24 @@ def extract_pdf_text(file_path: str) -> str:
         return ""
 
 
+class _OfficeText(str):
+    """Extracted text that also carries why conversion failed, if it did."""
+
+    conversion_error: str = ""
+
+
 def extract_office_text(file_path: str) -> str:
     """Extract text from an Office/EPUB doc via the optional markitdown dep.
 
     Returns "" when markitdown is missing or extraction fails, mirroring
-    extract_pdf_text — the indexer then simply skips the file's content.
+    extract_pdf_text — the index entry then has no content. For a failure the
+    returned string's ``conversion_error`` gives the reason.
     """
-    from src.markitdown_runtime import convert_to_markdown
-    return convert_to_markdown(file_path) or ""
+    from src.markitdown_runtime import convert_document
+    result = convert_document(file_path)
+    text = _OfficeText(result.text)
+    text.conversion_error = result.reason
+    return text
 
 
 @dataclass
@@ -116,7 +126,11 @@ def load_personal_index(
                 text = read_text_file(p)
             chunks = split_chunks(text)
             display = os.path.relpath(p, personal_dir)
-            files.append({"name": display, "path": p, "size": size, "chunks": chunks})
+            entry = {"name": display, "path": p, "size": size, "chunks": chunks}
+            conversion_error = getattr(text, "conversion_error", "")
+            if conversion_error:
+                entry["conversion_error"] = conversion_error
+            files.append(entry)
     return files
 
 def retrieve_personal_keyword(personal_index: List[Dict], query: str, k: int = 5) -> List[str]:
@@ -402,7 +416,11 @@ class PersonalDocsManager:
                 f['name'] = f"{os.path.basename(directory)}/{f['name']}"
                 self.index.append(f)
 
-        logger.info(f"Refreshed index: {len(self.index)} documents from {len(self.indexed_directories) + 1} directories")
+        failed = sum(1 for f in self.index if f.get("conversion_error"))
+        logger.info(
+            f"Refreshed index: {len(self.index)} documents from {len(self.indexed_directories) + 1} directories, "
+            f"{failed} could not be converted"
+        )
 
     def retrieve(self, query: str, k: int = 5) -> List[str]:
         """Retrieve relevant documents for a query."""

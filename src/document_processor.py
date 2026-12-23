@@ -208,23 +208,26 @@ def _process_office_document(
 ) -> str:
     """Extract an Office/EPUB document to Markdown via the optional markitdown dep.
 
-    Falls back to a friendly banner when markitdown is unavailable or finds no
-    text, so a missing optional dependency never breaks the chat path. When a
+    Falls back to a friendly banner when markitdown is unavailable, the
+    conversion fails or the document has no text, so a missing optional dependency never breaks the chat path. When a
     session_id is provided AND the extraction succeeded, the FULL text is also
     saved as a Document so the agent can page through it via
     `manage_documents action=read offset=…` after the inline copy is capped.
     """
     from src.markitdown_runtime import (
         is_markitdown_format,
-        convert_to_markdown,
+        convert_document,
         load_markitdown,
+        CONVERTED,
+        FAILED,
     )
 
     if not is_markitdown_format(path):
         return "\n\n[Attached document file]"
 
-    markdown = convert_to_markdown(path)
-    if markdown and markdown.strip():
+    result = convert_document(path)
+    if result.status == CONVERTED:
+        markdown = result.text
         title = os.path.splitext(os.path.basename(path))[0]
         body, marker = _truncate_inline(markdown)
 
@@ -269,13 +272,15 @@ def _process_office_document(
 
         return f"\n\n[Document content — {title}]:\n{body}{marker}"
 
-    # No content: tell the user whether to install the optional dep or whether
-    # the document simply had no extractable text.
+    # No content: tell the user whether to install the optional dep, the
+    # conversion failed, or the document simply had no extractable text.
     try:
         load_markitdown()
-        return f"\n\n[Attached document: {display_name} — no extractable text found.]"
     except RuntimeError as exc:
         return f"\n\n[Attached document: {display_name} — {exc}]"
+    if result.status == FAILED:
+        return f"\n\n[Attached document: {display_name} — could not be converted: {result.reason}.]"
+    return f"\n\n[Attached document: {display_name} — no extractable text found.]"
 
 
 # Marker that _process_pdf prepends to extracted text.
