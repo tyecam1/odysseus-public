@@ -22,7 +22,8 @@ requires_mcp: false
 requires_web: false
 verification_route: V3_INDEPENDENT_MODEL_ADJUDICATION
 risk_level: high
-approval_required: false
+approval_required: true
+owner_gate_class: none
 source_traceability_required: true
 repo: tyecam1/odysseus
 branch: ""
@@ -47,7 +48,7 @@ notes: "Narrowed by claude-opus-5-6 on 2026-12-23: this card only writes a docum
 
 `estate_router.execute_claude` runs the official Claude CLI with `CLAUDE_CONFIG_DIR=~/.cache/aoteru/claude-lane/config`, a stub whose `.credentials.json` is meant to be a SYMLINK to the operator's `~/.claude/.credentials.json`. At 08:30 UTC the CLI refreshed its OAuth token inside the lane; the CLI writes credentials atomically, which REPLACED the symlink with a regular file. That lane copy then reported "Failed to authenticate: OAuth session expired and could not be refreshed" while the operator's own login kept working. Every Claude-lane caller failed with `auth_failed` (the coordinator, the advisor checkpoint, the phone inbox's package wording, the reply parser), and provider health recorded a 15-minute `auth_failed` cooldown. The controller restored the designed state by removing the stale lane copy (the router re-creates the symlink); no credential content was read or printed. It will recur at the next refresh.
 
-## Options (the owner chooses; this is credential handling)
+## Options (the owner chooses later; choosing is credential handling)
 
 A. Self-heal in the router: before each call, if the lane's `.credentials.json` is a regular file, replace it with the symlink. Risk: if the lane's copy happened to be the FRESH one (refresh tokens rotate), deleting it can invalidate the operator's own login. Needs a defined winner rule.
 B. Sync-back: after each call, if the lane copy is a regular file newer than the live one, atomically copy it over the live file and restore the symlink. Moves credential bytes without parsing them; still credential handling.
