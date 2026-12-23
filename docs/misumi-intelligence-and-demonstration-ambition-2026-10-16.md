@@ -7,7 +7,7 @@ authority: user design direction; existing governance, consent, permissions and 
 owner: tyecam1/odysseus
 domain_owner: tyecam1/misumi
 related:
-  - automation/review/agent-tasks/ready/2026-10-02-misumi-persona-growth-background-collaboration.agent-task.md
+  - automation/review/agent-tasks/blocked/2026-10-02-misumi-persona-growth-background-collaboration.agent-task.md
   - automation/review/agent-tasks/inbox/2026-09-13-operating-contract-model-role-evaluation-system.agent-task.md
   - docs/aoteru-model-host-routing-contract.md
   - config/models.yaml
