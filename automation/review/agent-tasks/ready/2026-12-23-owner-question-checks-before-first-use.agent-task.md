@@ -70,10 +70,10 @@ notes: "Follow-ups of the Opus security pass on #475. They come before any card 
 ## Plan
 
 0. Confirm these facts at HEAD. If one is wrong, stop and report.
-1. A fact may hold letters, digits, spaces and ordinary punctuation of English text, accented Latin letters and the pound and
-   euro signs. Anything else makes it wrong.
+1. A fact may hold letters, digits, spaces and ordinary punctuation of English text, accented Latin letters, and the pound, euro,
+   dollar and percent signs. Anything else makes it wrong.
 2. A fact is also wrong when it holds, in any case, one of the message's own line labels followed by a colon, or a request
-   label such as O2 or P14. An `answer_by` before today is wrong.
+   label such as O2 or P14. An `answer_by` before today is wrong. Today is the owner's UK date, passed in so that tests fix it.
 3. `scope_line` never leaves a folder out: a folder without words is counted, for example "and 2 more areas". Keep its present
    text when every folder has words.
 4. One card that cannot be read or hashed is skipped with one log line that names the card. The other cards, the replies and
@@ -81,8 +81,10 @@ notes: "Follow-ups of the Opus security pass on #475. They come before any card 
 5. Give every value of `OWNER_GATE_CLASSES` and `WIP_PROTECTED_GATES` a phrase in `_GATE_PHRASE`.
 6. Change the title's last part to a kind of decision: "money decision", "account decision", "research decision", "security
    decision", "decision about other people", "deletion decision", "publishing decision", "physical work", "outside service
-   decision", "contract decision". Keep the title within its limit.
-7. Tests for each point, with the present messages unchanged for cards without a block, except where step 3 or 5 adds words.
+   decision", "contract decision". Keep the title within its limit. A card with no class or `none` keeps "owner approval". The
+   three-word limit in the title test may rise to four.
+7. Tests for each point, with the present messages unchanged for cards without a block, except where step 3 or 5 adds words, or
+   step 6 changes the title.
    Update an existing assertion only for those words, and name each one in the result document.
 8. Run only the test files named in this card. The controller runs the full suite.
 

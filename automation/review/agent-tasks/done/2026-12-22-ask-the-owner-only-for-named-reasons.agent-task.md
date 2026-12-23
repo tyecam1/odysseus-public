@@ -68,13 +68,13 @@ review_evidence:
     commit_sha: "d2860d2095cf0f03d498ef9245a5f908a6165a55"
     execution_id: "7d721e8c-0ec6-476f-a63f-6d28be7e6ced"
     verdict: "approve"
-    summary: "Opus on PR #467: SECURITY: CLEAR, MERGE: YES, card accepted. The verdicts are in the pull request's review record."
+    summary: "Opus on PR #467: SECURITY: CLEAR, MERGE: YES; card accepted on PR #476 after the live pass."
 acceptance_evidence:
   - accepted_by: "Opus (claude-opus-5-6), 2026-12-23, under AGENTS.md Decision authority"
     execution_id: "7d721e8c-0ec6-476f-a63f-6d28be7e6ced"
     commit_sha: "d2860d2095cf0f03d498ef9245a5f908a6165a55"
     merge_sha: "23d71c8795278ae0e7c9841433e17ab42bb2b0c7"
-    ref: "PR #467, deployed 2026-12-23T03:06Z. Writer claude-sonnet-5-6. GLM-5.3 reviewed as same-family GLM while Codex was out of usage until 2026-12-27T14:48:27Z; one Sol check of the merged commit is owed."
+    ref: "PR #467, deployed 2026-12-23T03:06Z. Live pass read by the controller at 03:25Z: a run over all three repositories had advanced; the two open owner questions both named a reason (credential, research judgement), no owner question without a reason was left, and one card without a reason had moved to an Opus decision. Writer claude-sonnet-5-6. GLM-5.3 reviewed as same-family GLM while Codex was out of usage until 2026-12-27T14:48:27Z; one Sol check of the merged commit is owed."
 ---
 
 # Ask the owner only for a named owner reason
