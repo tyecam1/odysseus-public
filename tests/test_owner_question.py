@@ -25,6 +25,12 @@ BLOCK = {
 }
 REF = "odysseus:ready/glove.md"
 AUTHORED = "Approve O1: glovebox shortlist"
+TODAY = date(2026, 12, 23)
+
+
+@pytest.fixture(autouse=True)
+def fixed_today(monkeypatch):
+    monkeypatch.setattr(ib, "owner_today", lambda: TODAY)        # so BLOCK's answer_by never expires under these tests
 
 
 def meta(**over):
@@ -72,7 +78,7 @@ def line(body, label):
 def test_the_exact_message_for_a_full_card_is_built_without_the_author_model(home):  # noqa: F811
     rig = AskRig(home, carded())
     title, body = rig.message()
-    assert title == "O1 - Odysseus - spends money"
+    assert title == "O1 - Odysseus - money decision"
     assert body == (
         "Should agents draft the order for a trial batch of gloves?\n"
         "YES: Agents write an order draft and a supplier comparison for you to check.\n"
@@ -186,8 +192,9 @@ def test_a_path_that_governs_the_agents_shows_its_warning(home):  # noqa: F811
                                      "it would change the rules that govern the agents themselves.")
 
 
-def test_a_scope_text_that_cannot_be_sent_gives_todays_message(home, caplog):  # noqa: F811
-    rig = AskRig(home, carded(meta(allowed_paths=["notes.md/**"])))
+def test_a_scope_text_that_cannot_be_sent_gives_todays_message(home, caplog, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(ib, "scope_line", lambda ctx, repo: "agents may change notes.md.")
+    rig = AskRig(home, carded())
     with caplog.at_level(logging.WARNING, logger="src.owner_inbox"):
         title, body = rig.message()
     assert title == AUTHORED and body.startswith("WHAT: ") and "the whole message does not fit" in caplog.text
@@ -196,7 +203,7 @@ def test_a_scope_text_that_cannot_be_sent_gives_todays_message(home, caplog):  #
 def test_a_message_too_long_for_one_screen_gives_todays_message_with_every_safeguard(home, caplog):  # noqa: F811
     block = {name: (("word " * 40)[:limit - 1].strip() + "?" if limit > 10 else BLOCK[name])
              for name, limit in ib.QUESTION_LIMITS.items()}
-    paths = [f"{letter * 20}/**" for letter in "ghij"]
+    paths = [f"{letter * 19}/**" for letter in "ghij"]          # the longest folder names the phone can carry
     rig = AskRig(home, carded(meta(owner_question=block, allowed_paths=paths, risk_level="critical")))
     assert ib.owner_question(meta(owner_question=block))[1] == []
     with caplog.at_level(logging.WARNING, logger="src.owner_inbox"):
@@ -223,13 +230,13 @@ def test_the_code_built_lines_decide_how_much_room_the_cards_fields_have():
 def test_a_destructive_card_keeps_the_forced_undo_text(home):  # noqa: F811
     title, body = AskRig(home, carded(meta(owner_gate_class="destructive"))).message()
     assert line(body, "UNDO") == "UNDO: No, treat it as permanent." and BLOCK["undo"] not in body
-    assert title == "O1 - Odysseus - permanent deletion"
+    assert title == "O1 - Odysseus - deletion decision"
 
 
 def test_every_owner_class_has_title_words():
     for gate in OWNER_GATE_CLASSES | rt.WIP_PROTECTED_GATES:
         words = ib._REASON_WORDS[gate]
-        assert 2 <= len(words.split()) <= 3 and words.isascii()
+        assert 2 <= len(words.split()) <= 4 and words.isascii()
         for repo in ("odysseus", "obsidian-phd", "misumi"):
             candidate = carded(meta(owner_gate_class=gate), task_ref=f"{repo}:ready/x.md")
             title, body = ib.question_message(candidate, "S100000")
@@ -266,3 +273,100 @@ def test_a_card_without_the_block_is_unchanged(home, caplog):  # noqa: F811
         title, body = rig.message()
     expected = ib.assemble({**fields(), "title_hint": candidate["title"]}, candidate["card_line"], ib.card_brief(candidate), "O1")
     assert title == AUTHORED and body == expected[1] and len(rig.authored) == 1 and "own question" not in caplog.text
+
+
+@pytest.mark.parametrize("value", [
+    "Costs \u00a35, \u20ac6 or $7 (about 2%); it's \"fine\" & quick!",
+    "Ren\u00e9e, S\u00f8ren and \u0141ukasz read the na\u00efve caf\u00e9 notes: done?",
+    "A dash \u2013 another \u2014 \u2018quoted\u2019, \u201cthus\u201d\u2026 [sic] well-made."])
+def test_english_text_accented_latin_letters_and_money_signs_are_shown_as_written(value):
+    asked = value if value.endswith("?") else value + " Yes?"
+    clean, wrong = ib.owner_question(meta(owner_question={**BLOCK, "question": asked, "if_yes": value}))
+    assert wrong == [] and clean["if_yes"] == value and clean["question"] == asked
+
+
+OTHER_CHARACTERS = [
+    "\U0001F600", "\u2705", "\u0421", "\u03bf", "\u4e2d", "\uff21", "\uff1a", "\ua789", "\uff15", "\u00b2", "\u0662", "\u00a0",
+    "e\u0301", "\u034f", "\u202e", "\u00b0", "\u00d7", "\u00a5", "\u2022", "\u2192", "@", "#", "*", "_", "+", "=", "|", "~", "^",
+    "{", "}", "<", ">", "`", "\\", "/"]
+
+
+@pytest.mark.parametrize("char", OTHER_CHARACTERS, ids=ascii)
+def test_any_other_character_makes_a_fact_wrong(char):
+    assert ib.owner_question(meta(owner_question={**BLOCK, "cost": f"No {char} money"})) == (None, ["cost"])
+
+
+@pytest.mark.parametrize("value", [
+    "fine. yes: go", "Safe, Risk : none", "the undo: nothing", "so scope: all", "as Why You: routine", "the card says: yes",
+    "answer no: never", "low Cost: nil", "due before: today", "my advice: go", "then reply: approve", "a sCoPe: trick",
+    "see O2 first", "as p14 did", "after M3.", "like s1", "range O1-O3 here", "(P100000)"])
+def test_a_line_label_in_any_case_or_a_request_label_makes_a_fact_wrong(value):
+    assert ib.owner_question(meta(owner_question={**BLOCK, "because": value})) == (None, ["because"])
+
+
+@pytest.mark.parametrize("value", ["No money and no risk.", "The piano: it stays.", "Room 2 of the O wing, 14 October.",
+                                   "Version V2 and the MP3 file."])
+def test_label_words_without_a_colon_and_other_codes_are_allowed(value):
+    assert ib.owner_question(meta(owner_question={**BLOCK, "because": value}))[1] == []
+
+
+def test_an_answer_date_before_today_is_wrong_and_today_is_passed_in():
+    card = meta(owner_question={**BLOCK, "answer_by": "2026-06-30"})
+    assert ib.owner_question(card, date(2026, 6, 30))[1] == []
+    assert ib.owner_question(card, date(2026, 7, 1)) == (None, ["answer_by"])
+    assert ib.owner_question(card) == (None, ["answer_by"])                    # the default is the owner's date now
+    assert ib.owner_question(meta(owner_question={**BLOCK, "answer_by": "none"}), date(2099, 1, 1))[1] == []
+    debt = {"task_ref": REF, "gate": "owner_approval"}
+    kept = rt.decision_context(debt, None, card=(card, ""), today=date(2026, 6, 30))
+    late = rt.decision_context(debt, None, card=(card, ""), today=date(2026, 7, 1))
+    assert kept["owner_question"]["answer_by"] == "2026-06-30" and late["owner_question_wrong"] == ["answer_by"]
+
+
+def test_the_owners_date_is_the_uk_one(monkeypatch):
+    monkeypatch.undo()                                                        # the real reader, not the fixed date
+    late_evening_utc = datetime.fromisoformat("2026-06-30T23:30:00+00:00").timestamp()
+    monkeypatch.setattr(ib.time, "time", lambda: late_evening_utc)
+    assert ib.owner_today() == date(2026, 7, 1)
+
+
+@pytest.mark.parametrize("paths,expected", [
+    (["src/**", "tests/**"], "code and tests"),
+    (["src/**", "Makefile Extras/**"], "code and 1 more area"),
+    (["src/**", "tests/**", "2024/**", "_old/**", "2024/b/**"], "code, tests and 2 more areas"),
+    (["AGENTS.md", "app.py", "docs/**"], "documents and 2 more areas"),
+    (["a" * 25 + "/**"], "1 area"),
+    (["notes.md/**", "0123abcd99/**", "b" * 20 + "/**"], "3 areas"),
+    (["src/**", "tests/**", "docs/**", "config/**", "data/**"], "code, tests, documents, settings and 1 more areas"),
+    (["src/**", "tests/**", "docs/**", "config/**", "data/**", "_x/**"], "code, tests, documents, settings and 2 more areas"),
+    (["src/n%d/x" % n for n in range(250)] + ["evals/**"], "code and evaluations")])
+def test_the_scope_line_never_leaves_a_folder_out(paths, expected):
+    said = ib.scope_line({"write_paths": paths, "denied_count": 2}, "PhD")
+    assert said == f"agents may change {expected} in the PhD repository; 2 protected areas stay off limits."
+    assert ib.outbound_ok(said)
+
+
+def test_every_gate_value_has_a_reason_in_words():
+    for gate in OWNER_GATE_CLASSES | rt.WIP_PROTECTED_GATES:
+        phrase = ib._GATE_PHRASE[gate]
+        assert ib.outbound_ok(phrase) and ib.plain(phrase, 60) == phrase
+        if gate != "none":
+            assert ib.why_you({"owner_gate_class": gate}) == f"Only you can decide this: {phrase}."
+            why = ib.why_you({"owner_gate_class": gate, "risk": "critical", "write_paths": ["src/**"]})
+            assert len(why) <= 190                                            # the authored message cuts it there
+    assert ib.why_you({"owner_gate_class": "none"}) == ib.WHY_DEFAULT
+
+
+@pytest.mark.parametrize("gates,words", [
+    (("money", "financial"), "money decision"), (("credential",), "account decision"),
+    (("research-ethics", "research-judgment"), "research decision"), (("security", "security-permission"), "security decision"),
+    (("other_people", "people-consent"), "decision about other people"), (("destructive",), "deletion decision"),
+    (("external-publication",), "publishing decision"), (("physical_labour", "physical-safety"), "physical work"),
+    (("external_write", "external-dependency"), "outside service decision"), (("contract_conflict",), "contract decision"),
+    (("none", None), "owner approval")])
+def test_the_title_names_the_kind_of_decision_within_its_limit(gates, words):
+    for gate in gates:
+        card = meta(owner_gate_class=gate)
+        if gate is None:
+            del card["owner_gate_class"]
+        title, _ = ib.question_message(carded(card, task_ref="elsewhere:ready/x.md"), "S100000")
+        assert title == f"S100000 - Other repository - {words}" and len(title) <= ib.MAX_TITLE
