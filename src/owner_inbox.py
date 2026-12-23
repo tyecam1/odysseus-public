@@ -14,7 +14,8 @@ into a verdict; CODE decides what the verdict may do:
     when or whether to start, or that cannot be shown back whole, approves nothing, and it is never shortened;
   * a reply is bound to a package by the name it uses, or to the single open package, never by a code;
   * what the owner is shown as the decision's identity (its name, the card line, the echo) is built by code from verified
-    card facts; the model only words the surrounding explanation, and a card that changed since it was sent is "stale".
+    card facts; the model only words the surrounding explanation, and a card that changed since it was sent is "stale";
+  * a card that carries a complete `owner_question` block is shown word for word, built by code with no model call.
 
 Packages are bounded per cycle, held between 21:00 and 08:30 UK time, and reserved durably before posting.
 Silence is never consent. Approvals are written to
@@ -36,7 +37,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -300,6 +301,92 @@ def card_brief(cand: dict) -> dict:
     label = _REPO_LABEL.get(str(cand.get("task_ref") or "").split(":", 1)[0])
     return {"scope": scope_line(ctx, label) if ctx else None, "why": why_you(ctx), "protected": (not ctx) or bool(_gate(ctx)),
             "undo_forced": "no" if _gate(ctx) == "destructive" else None}
+
+
+# ---------------------------------------------------------------- the card's own question: checked, then shown word for word
+
+QUESTION_LIMITS = {"question": 80, "if_yes": 110, "main_risk": 100, "undo": 70, "recommendation": 9, "because": 90,
+                   "if_no": 70, "cost": 70, "answer_by": 10}
+_RECOMMENDATIONS = {"yes": "Yes", "no": "No", "your call": "Your call"}
+_PLACEHOLDER = re.compile(r"\b(?:tbc|todos?|unknown|missing)\b|does not say", re.I)
+_QUESTION_LABELS = re.compile(r"\b(?:YES|RISK|UNDO|SCOPE|WHY YOU|CARD SAYS|NO|COST|BEFORE|ADVICE|REPLY)\s*:")   # nor can a card
+_REASON_WORDS = {
+    "": "owner approval", "none": "owner approval", "money": "spends money", "financial": "spends money",
+    "credential": "login or key", "external_write": "writes outside", "other_people": "other people",
+    "people-consent": "people's consent", "destructive": "permanent deletion", "security": "security change",
+    "security-permission": "security permission", "external-publication": "public release",
+    "contract_conflict": "conflicting rules", "physical_labour": "physical work", "physical-safety": "physical safety",
+    "research-ethics": "research ethics", "research-judgment": "research judgment", "external-dependency": "outside dependency",
+}
+
+
+def _field_ok(name: str, value, limit: int) -> bool:
+    """True when `value` can reach the phone exactly as the card wrote it."""
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        return False
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in value):
+        return False
+    if not outbound_ok(value) or plain(value, limit) != value:
+        return False
+    if _PLACEHOLDER.search(value) or _LABELS.search(value) or _QUESTION_LABELS.search(value):
+        return False
+    if name == "question":
+        return value.endswith("?")
+    if name == "recommendation":
+        return value in _RECOMMENDATIONS
+    if name == "answer_by" and value != "none":
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            return False
+        try:
+            date.fromisoformat(value)
+        except ValueError:
+            return False
+    return True
+
+
+def owner_question(meta) -> tuple:
+    """(fields, []) when the card's `owner_question` block can be shown word for word, else (None, the wrong field names;
+    just "owner_question" when there is no block of fields). Nothing is ever cut or cleaned to make it fit."""
+    block = meta.get("owner_question") if isinstance(meta, dict) else None
+    if not isinstance(block, dict):
+        return None, ["owner_question"]
+    fields, wrong = {}, []
+    for name, limit in QUESTION_LIMITS.items():
+        value = block.get(name)
+        if name == "recommendation" and isinstance(value, bool):    # YAML reads a bare yes or no as a boolean
+            value = "yes" if value else "no"
+        elif name == "answer_by" and type(value) is date:           # and a bare ISO date as a date (a timestamp is wrong)
+            value = value.isoformat()
+        if _field_ok(name, value, limit):
+            fields[name] = value
+        else:
+            wrong.append(name)
+    return (None, wrong) if wrong else (fields, [])
+
+
+def question_message(cand: dict, label: str) -> tuple:
+    """(title, body) built wholly by code from the card's checked `owner_question` and facts. The caller still applies
+    fifteen_second_ok: a message that does not fit is never shortened."""
+    ctx = cand.get("context") or {}
+    asked, brief = ctx["owner_question"], card_brief(cand)
+    repo = _REPO_LABEL.get(str(cand.get("task_ref") or "").split(":", 1)[0], "Other repository")
+    title = f"{label} - {repo} - {_REASON_WORDS.get(_gate(ctx), 'owner decision')}"
+    undo = "No, treat it as permanent." if brief["undo_forced"] == "no" else asked["undo"]
+    due = "" if asked["answer_by"] == "none" else f" Answer by {asked['answer_by']}."
+    body = "\n".join([
+        asked["question"],
+        "YES: " + asked["if_yes"],
+        "RISK: " + asked["main_risk"],
+        "UNDO: " + undo,
+        "SCOPE: " + str(brief["scope"]),
+        "WHY YOU: " + brief["why"],
+        f"CARD SAYS: {_RECOMMENDATIONS[asked['recommendation']]} - {asked['because']}",
+        "NO: " + asked["if_no"],
+        "COST: " + asked["cost"],
+        "BEFORE: " + str(cand.get("before") or "not checked").rstrip(".") + "." + due,
+        f"Reply: approve {label}, no {label}, later {label} or {label}? A yes may add a note: approve {label}, but ...",
+    ])
+    return title, body
 
 
 def assemble(fields: dict, card_line: str, facts: Optional[dict] = None, label: Optional[str] = None) -> Optional[tuple]:
@@ -1798,6 +1885,9 @@ def _package(cand: dict, item: dict, author: Callable, state: dict) -> Optional[
         item["protected"] = True
         return (f"Decide {label}: advisor approvals",
                 DELEGATION_PACKAGE[1].rsplit("\n", 1)[0] + f"\nReply: approve {label}, no {label}, later {label}, or {label}? to ask.")
+    package = _question_package(cand, item, state, taken)
+    if package is not None:
+        return package
     fields = None
     try:
         fields = author(cand)
@@ -1814,6 +1904,28 @@ def _package(cand: dict, item: dict, author: Callable, state: dict) -> Optional[
         return None
     item.update(name=name, card_line=card_line, detail=plain(fields.get("detail") or cand.get("title") or "", 400))
     return (f"Approve {label}: " + name)[:MAX_TITLE], package[1]
+
+
+def _question_package(cand: dict, item: dict, state: dict, taken: set) -> Optional[tuple]:
+    """The card's own question, word for word, or None for today's authored message. A card with a block that cannot be
+    shown is still asked about; what is wrong is logged once per card revision (field names only, never their text)."""
+    ctx = cand.get("context") or {}
+    wrong = ctx.get("owner_question_wrong")
+    if not wrong and "owner_question" not in ctx:
+        return None
+    if not wrong:
+        label = assign_label(state, item)
+        title, body = question_message(cand, label)
+        if fifteen_second_ok(title, body):
+            name = short_name(cand.get("title") or "", taken, item["id"])
+            item.update(name=name, card_line=plain(cand.get("card_line") or cand.get("title") or name, 90),
+                        detail=plain(cand.get("title") or name, 400), protected=bool(card_brief(cand)["protected"]))
+            return title, body
+    if item.get("question_logged") != cand.get("fp"):
+        log.warning("owner inbox: %s sent without its own question; %s", cand.get("task_ref"),
+                    "wrong fields: " + ", ".join(wrong) if wrong else "the whole message does not fit")
+        item["question_logged"] = cand.get("fp")
+    return None
 
 
 def _retire(state: dict, item: dict, now_ts: float = 0.0, delay: float = 0.0) -> None:

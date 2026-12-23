@@ -1,6 +1,7 @@
 """The inbox wiring: what reaches the phone, the advisor floor, and that a confirmed approval is bound to the card's
 CURRENT scope and fingerprint, re-read from fresh facts at the moment of confirmation."""
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -556,3 +557,105 @@ def test_the_cycle_runs_the_checklist_after_the_inbox_and_survives_its_failure(m
 
     monkeypatch.setattr(checklist, "run", boom)
     assert glue.run_cycle("operator") == "idle"             # the checklist can never stop the approval inbox
+
+
+# ---- a card that carries its own question: BEFORE comes from the ledger, and no model writes the message
+
+QUESTION = {"question": "Should agents write the notes?", "if_yes": "Agents write the notes for you to read.",
+            "main_risk": "The notes could repeat an old mistake.", "undo": "Delete the notes at any time",
+            "recommendation": True, "because": "It is small.", "if_no": "No notes are written.",
+            "cost": "No money, a little agent time.", "answer_by": "none"}
+
+
+def asked(frontier, monkeypatch):  # noqa: F811
+    add, _ = frontier
+    record, meta = gated(add, owner_gate_class="credential", owner_question=QUESTION)
+    owed = debt()
+    monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: [owed])
+    return record, meta
+
+
+def decided(db, record, kind="approval", **over):  # noqa: F811
+    return ledger.record(db, **{"owner": OWNER, "kind": kind, "task_ref": record["ref"], "task_id": "g", "scope_sha256": "b" * 64,
+                                "actor": "owner", "via": "phone-reply", "rationale": "SECRET OWNER WORDS", **over})
+
+
+def before_of():
+    [candidate] = glue.gather(OWNER, fresh=True)
+    assert candidate["context"]["owner_question"]["recommendation"] == "yes"
+    return candidate["before"]
+
+
+def today():
+    return ib._local(time.time()).date().isoformat()
+
+
+def test_before_says_nothing_found_for_a_first_question(db, frontier, monkeypatch):  # noqa: F811
+    record, _ = asked(frontier, monkeypatch)
+    decided(db, record, owner="someone-else")
+    decided(db, record, task_ref="odysseus:ready/other.md", task_id="other")
+    decided(db, record, kind="escalate", actor="advisor", model="claude-opus")
+    assert before_of() == "nothing found"
+
+
+def test_before_shows_an_approval_that_an_edit_revoked(db, frontier, monkeypatch):  # noqa: F811
+    record, meta = asked(frontier, monkeypatch)
+    decided(db, record, scope_sha256=rt.approval_scope(meta), card_revision="c" * 64, owner_gate_class="credential")
+    assert before_of() == f"you approved it on {today()}, no longer in force"
+    assert [row["status"] for row in ledger.listing(db, OWNER)] == ["revoked"]
+
+
+def test_before_shows_a_revoked_and_a_superseded_approval(db, frontier, monkeypatch):  # noqa: F811
+    record, _ = asked(frontier, monkeypatch)
+    assert ledger.revoke(db, decided(db, record), OWNER)
+    assert before_of() == f"you approved it on {today()}, no longer in force"
+    decided(db, record, kind="escalate", actor="advisor", model="claude-opus")     # supersedes it
+    assert before_of() == f"you approved it on {today()}, no longer in force"
+
+
+def test_before_shows_the_last_decline_and_never_the_owners_words(db, frontier, monkeypatch):  # noqa: F811
+    record, _ = asked(frontier, monkeypatch)
+    decided(db, record)
+    decided(db, record, kind="decline")                                            # an older scope, so asked again
+    assert before_of() == f"you declined it on {today()}"
+
+
+def test_before_line_reads_the_newest_owner_row_for_the_task():
+    row = {"actor": "owner", "task_ref": "odysseus:ready/g.md", "kind": "approval", "status": "active",
+           "created": "2026-06-30T23:30:00+00:00"}
+    assert glue.before_line([row], row["task_ref"]) == "you approved it on 2026-07-01"          # the owner's date, UK time
+    assert glue.before_line([{**row, "actor": "advisor"}, {**row, "kind": "defer"}, row], row["task_ref"]) \
+        == "you postponed it on 2026-07-01"
+    assert glue.before_line([{**row, "created": None}], row["task_ref"]) == "you approved it on an unrecorded date"
+    assert glue.before_line([row], "odysseus:ready/other.md") == "nothing found"
+
+
+def test_a_cards_own_question_reaches_the_phone_without_a_model_and_needs_a_second_yes(db, frontier, monkeypatch, phone_cycle):  # noqa: F811
+    record, meta = asked(frontier, monkeypatch)
+    phone, run = phone_cycle
+    authored = []
+    monkeypatch.setattr(glue, "author", lambda candidate: authored.append(candidate))
+    decided(db, record, kind="decline")
+    run(0)
+    opened = run(31)
+    [item] = opened["items"].values()
+    [post] = [post for post in phone.sent if post["title"].startswith("O1 - ")]
+    assert post["title"] == "O1 - Odysseus - login or key" and authored == []
+    assert post["body"].split("\n")[0] == QUESTION["question"]
+    assert f"BEFORE: you declined it on {today()}." in post["body"].split("\n")
+    assert "SECRET OWNER WORDS" not in post["body"]
+
+    phone.say("approve O1", T0 + 32 * 60)
+    assert run(33)["echo"]["item"] == item["id"]
+    phone.say("yes", T0 + 34 * 60)
+    assert run(35)["items"][item["id"]]["state"] == "answered"
+    assert ("odysseus", "g", rt.approval_scope(meta), item["fp"], "credential") in ledger.approved_cards(db, OWNER)
+
+
+def test_a_card_without_the_block_reads_no_history(db, frontier, monkeypatch):  # noqa: F811
+    add, _ = frontier
+    gated(add, owner_gate_class="credential")
+    monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: [debt()])
+    monkeypatch.setattr(ledger, "listing", lambda *a, **k: pytest.fail("history was read for a card with no question"))
+    [candidate] = glue.gather(OWNER)
+    assert "before" not in candidate and "owner_question" not in candidate["context"]
