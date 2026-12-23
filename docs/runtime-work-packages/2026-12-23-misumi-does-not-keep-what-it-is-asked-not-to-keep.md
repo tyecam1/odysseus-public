@@ -41,6 +41,8 @@ wrong.
 | `/misumi/memory/capture`, `/memory/source-events`, `/handoff` | Explicit calls, separate from the turn. No client in this repository calls them for a turn. |
 | Memory extraction from a session (`routes/chat_helpers.py` background extraction, `/extract` in `routes/memory/memory_routes.py`) | Outside this card's paths and reads conversation history. If a Misumi session is continued in the chat interface or extracted by hand, the turn can still become a memory. |
 | Operational and demonstration event logs | No prompt text. They keep routing labels (which can be matched words from the prompt), files read, persona and outcome. They are telemetry, not memory or evidence. |
+| Error logs of the model client | A failed call can log up to 400 characters of the model's output, which may repeat the turn. Present before this change; follow-up. |
+| Answer cache of the model client | In this process only, lost at a restart. Present before this change; follow-up. |
 | Offer withdrawal and safety latch | Hold no words from the turn; the latch is a safety control. |
 | Use counters on existing memories (`src/chat_processor.py`) | A counter on earlier memories; nothing from the turn. |
 | Music turns | The route stores no memory; it keeps an in-process record for retries and an event with no prompt text. The music provider's own history is outside Odysseus. |
@@ -84,3 +86,10 @@ the route, and tests for each gated record. With the recogniser disabled in the 
 
 Other Misumi test files were not run, as the card directs; the controller runs the full suite. A scan of their string
 literals found one kind of new match, in a unit test of style detection that does not use this function.
+
+## Added after the Opus privacy pass
+
+Sentences that only mention forgetting ("I don't want to forget this", "we mustn't forget that", "did you forget that I like
+figs") save as before. "Keep this private", "forget what I told you", "don't add that to your memory", "you needn't save that"
+and "don't hold on to that" now save nothing. The spoken reply is not told that the conversation history still holds the turn;
+that stays open.

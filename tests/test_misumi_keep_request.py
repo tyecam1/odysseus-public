@@ -70,6 +70,19 @@ MUST_NOT_KEEP = [
     "This stays private: I like anchovies",
     "Don't store the milk in the door",
     "Make a checklist but don't save this",
+    "Keep this private",
+    "Forget what I told you",
+    "Forget what I've just told you",
+    "Don't add that to your memory",
+    "Don't put that in your notes",
+    "You needn't save that",
+    "Don't hold on to that",
+    "Don't hold onto this",
+    "Please don't actually save that",
+    'No need for you to keep this',
+    'I want you to forget that',
+    "I'd like you to forget that",
+    'Never mind, forget it',
 ]
 
 MUST_STILL_KEEP = [
@@ -98,6 +111,16 @@ MUST_STILL_KEEP = [
     "We need to record the meter reading",
     "I don't know, can you store this for me?",
     "Did I forget the milk?",
+    "I don't want to forget this: my dentist is Dr Shah",
+    "We mustn't forget that the bins go out on Monday",
+    "You shouldn't forget this: I like figs",
+    "Let me write the list before we forget it",
+    "Don't let us forget this",
+    "I tend to forget that the oven runs hot, I prefer it low",
+    "Did you forget that I like figs?",
+    "I don't want you to forget that I like figs",
+    "Put it in your bag, I like figs",
+    "Keep the private garden tidy, I like it",
 ]
 
 
