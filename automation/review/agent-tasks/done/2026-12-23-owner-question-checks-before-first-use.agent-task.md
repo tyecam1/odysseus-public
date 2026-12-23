@@ -3,7 +3,7 @@ artifact_type: agent-task
 task_schema: agent-task/v2
 task_id: 2026-12-23-owner-question-checks-before-first-use
 title: "Tighten the owner question before the first card uses it"
-status: ready
+status: "done"
 priority: critical
 task_type: implementation
 created_by: operator-directed-claude-code
@@ -55,6 +55,24 @@ handoff_model: independent-qualified-provider
 related_tasks:
   - 2026-12-23-a-card-carries-its-own-owner-question
 notes: "Follow-ups of the Opus security pass on #475. They come before any card carries an owner_question block."
+verification_evidence:
+  - result: "pass"
+    commit_sha: "d2c8950bd3638a0e00833d37a1e1ac87a597267c"
+    ref: "lab run_suite_sharded for odysseus#477 at its merged head d2c8950b: 12234 passed, 0 failed, on dev fbd61464; diff check and secret scan clean."
+    verified_by: "controller (claude-opus-5-6 session), 2026-12-23"
+review_evidence:
+  - ref: "opus-pr477-d2c8950b-20261223"
+    reviewer_provider: "claude-opus-5-6"
+    commit_sha: "d2c8950bd3638a0e00833d37a1e1ac87a597267c"
+    execution_id: "6760cd30-66e2-40bd-92c4-18d545472db1"
+    verdict: "approve"
+    summary: "Opus on PR #477: SECURITY: CLEAR, MERGE: YES, card accepted. The verdicts are in the pull request's review record."
+acceptance_evidence:
+  - accepted_by: "Opus (claude-opus-5-6), 2026-12-23, under AGENTS.md Decision authority"
+    execution_id: "6760cd30-66e2-40bd-92c4-18d545472db1"
+    commit_sha: "d2c8950bd3638a0e00833d37a1e1ac87a597267c"
+    merge_sha: "a6cfb194c4244b37f5bc7633d44d9f168c40a6da"
+    ref: "PR #477, merged; deployment follows. Writer claude-sonnet-5-6. GLM-5.3 reviewed as same-family GLM while Codex was out of usage until 2026-12-27T14:48:27Z; one Sol check of the merged commit is owed."
 ---
 
 # Tighten the owner question before the first card uses it
