@@ -520,6 +520,39 @@ def card_revision(meta, body):
     return hashlib.sha256(json.dumps(meta, sort_keys=True, default=str).encode() + body.encode()).hexdigest()
 
 
+def owner_gate(meta):
+    """Who the card's approval gate waits for: "none", "opus", "owner" or "invalid".
+
+    Only a named class goes to the owner. Any text other than empty or `none` counts as named, so a typo does too."""
+    if meta.get("approval_required") is not True:
+        return "none"
+    if "owner_gate_class" not in meta:
+        return "opus"
+    gate = meta["owner_gate_class"]
+    if not isinstance(gate, str):
+        return "invalid"
+    return "opus" if gate in ("", "none") else "owner"
+
+
+def _approval_gated(meta):
+    """Whether work on the card needs a valid approval. A card that names no owner reason and can write only inside the
+    advisor floor needs none; its risk label is not a reason."""
+    gate = owner_gate(meta)
+    if gate != "opus":
+        return gate != "none"
+    from src.owner_inbox_runtime import advisor_floor
+    try:
+        return not advisor_floor(meta, risk_label=False)
+    except Exception:
+        return True                             # a card the floor cannot read stays gated
+
+
+def _awaits_opus(meta, repo_id, revision, body):
+    """Whether the card is held until Opus records an approval: not dispatched at all, and never sent to the owner."""
+    return (owner_gate(meta) == "opus" and _approval_gated(meta)
+            and not _approval_valid(meta, repo_id, revision, body=body))
+
+
 def _classify(record, meta, revision=None, *, body=None):
     """Deterministic execution class from the owner card; never from model output."""
     task_type = str(meta.get("task_type") or "").lower()
@@ -529,7 +562,7 @@ def _classify(record, meta, revision=None, *, body=None):
         return "protected_handoff"
     if record["bucket"] == "review" or task_type in {"review", "independent-review"}:
         return "review"
-    if meta.get("approval_required") is True and not _approval_valid(meta, record.get("repo_id"), revision, body=body):
+    if _approval_gated(meta) and not _approval_valid(meta, record.get("repo_id"), revision, body=body):
         # Without an owner approval bound to this exact scope the gate is only
         # re-adjudicated; see `approval_scope` for the governed way past it.
         return "reconnaissance"
@@ -590,9 +623,9 @@ def _approval_gate_added(frontier, record):
     """Whether a card selected without the approval gate has gained it, or can no longer be read."""
     try:
         meta, _body = _contract(frontier, record)
+        return _approval_gated(meta)
     except (OSError, ValueError, KeyError):
         return True
-    return meta.get("approval_required") is True
 
 
 def _dispatch_approval_current(db, run, frontier, record, revision):
@@ -850,7 +883,7 @@ def _reopen_owner_approval(run, task_ref, meta, body, revision):
     gate = meta.get("owner_gate_class")
     if not owner_ledger.retire_stale_approval(db, run.created_by, repo, task_id, scope, revision, gate):
         return
-    if (meta.get("approval_required") is not True or str(meta.get("status", "")).lower() in TASK_TERMINAL
+    if (owner_gate(meta) != "owner" or str(meta.get("status", "")).lower() in TASK_TERMINAL
             or revision is None
             or _approval_valid(meta, body=body) or not _approval_could_unlock(run, task_ref, meta)):
         return
@@ -864,6 +897,34 @@ def _reopen_owner_approval(run, task_ref, meta, body, revision):
                                   "task_revision": revision, "scope_sha256": scope,
                                   "opened_at": waiting or utcnow_naive().isoformat(), "priority": meta.get("priority"),
                                   "next_action": "owner records approval for the current card revision"}])
+
+
+def _sync_opus_gate(run, task_ref, meta, body, revision, *, refused=False):
+    """Keep a card's `opus_decision` debt in step with its gate. `refused` says this pass held the card back.
+
+    A card that names no owner reason never keeps an `owner_approval` debt, and a held card's one is replaced."""
+    if not meta:
+        return
+    key = _task_key(task_ref)
+    gates = {"opus_decision", "owner_approval"} if owner_gate(meta) == "opus" else {"opus_decision"}
+    owed = run.checkpoint.get("owed_reviews", [])
+    mine = [d for d in owed if _task_key(d.get("task_ref") or "?:?") == key and _debt_gate(d) in gates]
+    held = (str(meta.get("status", "")).lower() not in TASK_TERMINAL
+            and _awaits_opus(meta, task_ref.split(":", 1)[0], revision, body))
+    record = held and bool(refused or mine)
+    if not record and not mine:
+        return
+    if (record and len(mine) == 1 and _debt_gate(mine[0]) == "opus_decision"
+            and mine[0].get("task_ref") == task_ref and mine[0].get("task_revision") == revision):
+        return
+    kept = [d for d in owed if d not in mine]
+    if record:
+        kept.append({"task_ref": task_ref, "task_id": str(meta.get("task_id") or task_ref), "gate": "opus_decision",
+                     "task_revision": revision, "scope_sha256": approval_scope(meta),
+                     "opened_at": next((d["opened_at"] for d in mine if d.get("opened_at")), None)
+                     or utcnow_naive().isoformat(), "priority": meta.get("priority"),
+                     "next_action": "Opus decides; the controller records an approval block for the current card revision"})
+    _set_review_debts(run, kept)
 
 
 # Outcomes of a write that ended without a delivery. The worker has already reverted a scope violation.
@@ -969,6 +1030,7 @@ def _resolve_met_debts(run, task_ref, frontier):
                 continue
         kept.append(debt)
     _set_review_debts(run, kept)
+    _sync_opus_gate(run, task_ref, meta, body, revision)
 
 
 def _settled_after(run, key, debt):
@@ -1087,6 +1149,8 @@ def _recent_blocker(run, ref, revision, kind=None):
     """Why an unchanged revision should not be dispatched again right now."""
     cp = run.checkpoint
     debts = [d for d in cp.get("owed_reviews", []) if _task_key(d.get("task_ref") or "?:?") == _task_key(ref)]
+    if any(_debt_gate(d) == "opus_decision" for d in debts):
+        return "awaiting_opus_decision"
     if kind == "reconnaissance" and any(_debt_gate(d) == "owner_approval" and d.get("task_revision") == revision
                                        for d in debts):
         return "awaiting_owner_approval"
@@ -1215,7 +1279,9 @@ def _assess(frontier, run, record, *, snapshot=None):
                "scope": _write_scope(record["repo_id"], meta) if write else None}
     if revision is None:
         return {**verdict, "blocker": "malformed_owner_gate_class"}
-    verdict["blocker"] = _static_blocker(kind, meta, write) or _recent_blocker(run, record["ref"], revision, kind)
+    verdict["blocker"] = (_static_blocker(kind, meta, write) or _recent_blocker(run, record["ref"], revision, kind)
+                          or ("awaiting_opus_decision"
+                              if _awaits_opus(meta, record["repo_id"], revision, body) else None))
     if not verdict["blocker"] and write and _repo_lease_held(run, record["repo_id"]):
         verdict["blocker"] = "repo_lease_held"
     if verdict["blocker"]:
@@ -1787,7 +1853,10 @@ def _choose(frontier, run, plan=None):
             meta, body = _contract(frontier, record)
             revision = card_revision(meta, body) if _owner_gate_class_valid(meta) else None
             _reopen_owner_approval(run, record["ref"], meta, body, revision)
+            _sync_opus_gate(run, record["ref"], meta, body, revision)
             verdict = _assess(frontier, run, record, snapshot=(meta, body))
+            if verdict["blocker"] == "awaiting_opus_decision":
+                _sync_opus_gate(run, record["ref"], meta, body, revision, refused=True)
         except Exception as exc:
             skipped[record["ref"]] = "assessment_" + type(exc).__name__
             continue
@@ -2878,7 +2947,8 @@ def _observe(db, run, child_id=None):
     if passed and not acceptance["delivered"] and not task_terminal:
         if kind == "reconnaissance":
             # A re-adjudication report is not the task's output; it asks for ONE concrete owner step.
-            if cp.get("dispatch_approval_required"):
+            # A reconnaissance already in flight for a card that names no owner reason asks the owner nothing.
+            if cp.get("dispatch_approval_required") and owner_gate(card) != "opus":
                 new_debts.append({**base, "gate": "owner_approval",
                                   "scope_sha256": cp.get("dispatch_approval_scope"),
                                   "next_action": "owner records approval for the current card revision if justified by the "
@@ -3470,7 +3540,7 @@ def advance(db, run_id):
         fix = _fix_dispatch_evidence(db, run, judge_id) if judge_id else None
         if judge_id and fix is None:
             return _defer_fix_dispatch(db, run, record["ref"], revision, "fix_round_evidence_unavailable")
-        needs_approval = meta.get("approval_required") is True and kind in ("implementation", "evidence")
+        needs_approval = _approval_gated(meta) and kind in ("implementation", "evidence")
         if needs_approval and not _dispatch_approval_current(db, run, frontier, record, revision):
             _checkpoint(run, phase="idle")
             return _park(db, run, "approval withdrawn or card changed before dispatch; recheck")
@@ -3494,7 +3564,7 @@ def advance(db, run_id):
               task_title=str(meta.get("title") or "")[:60],
               dispatch_approval_scope=approval_scope(meta) if kind == "reconnaissance" else None,
               dispatch_review_required=_review_required(meta),
-              dispatch_approval_required=meta.get("approval_required") is True,
+              dispatch_approval_required=_approval_gated(meta),
               acceptance_criteria={"contract_ref": record["ref"], "verification_route": meta.get("verification_route")},
               phase="preparing", next_action="preflight")
         if write:

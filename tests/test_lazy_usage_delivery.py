@@ -40,14 +40,14 @@ BRANCH_PROTECTION = dict(
 ICAC = dict(
     task_id="2026-08-30-icac2026-conference-learning-harvest-and-routing", task_type="evidence-synthesis",
     executor="claude_subscription", execution_mode="review-first", requires_zotero=True, requires_mcp=True,
-    requires_web=True, execution_host="laptop", approval_required=True,
+    requires_web=True, execution_host="laptop", approval_required=True, owner_gate_class="money",
     verification_route="V2_HUMAN_VERIFIED", allowed_paths=["automation/review/**"],
     outputs=["one conference-learning evidence and routing report"],
     result_path="automation/review/2026-08-30-icac2026-conference-learning-harvest.md")
 RADAR = dict(
     task_id="2026-08-30-opportunity-radar-networking-and-research-opportunities", task_type="implementation",
     executor="claude_subscription", execution_mode="implementation", execution_host="compute-box",
-    approval_required=True, verification_route="V2_HUMAN_VERIFIED",
+    approval_required=True, owner_gate_class="money", verification_route="V2_HUMAN_VERIFIED",
     allowed_paths=["Scripts/automation/**", "automation/config/**"],
     outputs=["implemented incremental Opportunity Radar capability"],
     result_path="automation/review/automation/2026-08-30-opportunity-radar-implementation.md")
@@ -769,7 +769,7 @@ def test_evidence_stops_once_enough_feasible_candidates_are_found(db, queue):
     ({"requires_zotero_read": True}, "zotero_snapshot_missing"),
     ({"requires_zotero_write": True}, "requires_zotero_unavailable"),
     ({"requires_zotero": True, "requires_zotero_read": True}, "requires_zotero_unavailable"),
-    ({"requires_zotero_read": True, "approval_required": True}, None),
+    ({"requires_zotero_read": True, "approval_required": True, "owner_gate_class": "money"}, None),
 ])
 def test_snapshot_requirement_keeps_existing_gates(db, queue, tmp_path, monkeypatch, meta, blocker):
     monkeypatch.setenv("ODYSSEUS_ZOTERO_SNAPSHOT_DIR", str(tmp_path / "absent"))

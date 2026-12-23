@@ -44,17 +44,20 @@ def enabled() -> bool:
     return os.environ.get("ODYSSEUS_OWNER_INBOX", "1") != "0"
 
 
-def advisor_floor(meta: dict) -> bool:
+def advisor_floor(meta: dict, *, risk_label: bool = True) -> bool:
     """True when a card is, by its own metadata, inside what a delegated advisor may approve (code, not a model):
     a machine executor, a non-handoff mode, low or medium risk, and a non-empty list of literal in-repo write paths none
     of which touches secrets, credentials, VCS internals or anything outside the repository. High risk, a human executor
-    or an empty write scope always stays with the owner."""
+    or an empty write scope always stays with the owner.
+
+    `risk_label=False` leaves only the risk test out, for the run loop's question of whether a card that names no owner
+    reason needs an approval at all."""
     from src import lazy_usage_runtime as rt
     if str(meta.get("executor") or "").lower() == "human" or str(meta.get("execution_mode") or "").lower() == "handoff":
         return False
     if str(meta.get("task_type") or "").lower() in rt.HANDOFF_TASK_TYPES:
         return False
-    if str(meta.get("risk_level") or "").lower() not in ("low", "medium"):
+    if risk_label and str(meta.get("risk_level") or "").lower() not in ("low", "medium"):
         return False
     paths = meta.get("allowed_paths")
     if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p.strip() for p in paths):
