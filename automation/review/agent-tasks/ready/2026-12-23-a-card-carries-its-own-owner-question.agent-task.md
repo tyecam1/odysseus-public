@@ -53,7 +53,7 @@ handoff_model: independent-qualified-provider
 related_tasks:
   - 2026-12-22-ask-the-owner-only-for-named-reasons
   - 2026-12-22-owner-yes-with-a-note
-notes: "Operator, 2026-12-22: the text they are given to decide is hard to interpret and lacks the needed data. Fourth increment of the Opus plan of that day, first half. The second half removes the old message path."
+notes: "Operator, 2026-12-22: the text they are given to decide is hard to interpret and lacks the needed data. Fourth increment of the Opus plan of that day, first half. The second half stops incomplete questions, with a repair route, and removes the old message path."
 ---
 
 # A card carries its own question to the owner
@@ -61,49 +61,59 @@ notes: "Operator, 2026-12-22: the text they are given to decide is hard to inter
 ## Goal
 
 The owner reads one screen and can decide: what is asked, what yes changes, the main risk, whether it can be undone, what
-Opus recommends, what no means and what it costs. Nothing on that screen is written by a model at sending time.
+agents may change, what is recommended, what no means and what it costs. No model writes that screen at sending time.
 
 ## What exists
 
 - `_package` in `src/owner_inbox.py` calls an author model for each approval; `assemble` builds the message from its answer,
-  and `fallback_fields` is used when it fails. `card_brief` and `why_you` add lines built by code.
-- `decision_context` in `src/lazy_usage_runtime.py` hands a fixed list of card fields to the inbox.
-- `gather` in `src/owner_inbox_runtime.py` turns `owner_approval` debts into candidates.
+  and `fallback_fields` is used when it fails.
+- `card_brief`, `scope_line` and `why_you` add lines built by code: where agents may write, why it reached the owner, and a
+  forced "treat it as permanent" on destructive cards. Protected cards get no model advice. Keep all of these safeguards.
+- `decision_context` in `src/lazy_usage_runtime.py` hands a fixed list of card fields to the inbox. Cards load through
+  `yaml.safe_load`, so a bare `yes` is a boolean and a bare ISO date is a date. `card_revision` covers all front matter, so
+  editing a question cancels its approval.
 
 ## Plan
 
 0. Confirm the names above at HEAD. If one is gone, stop and report.
-1. Define the block `owner_question` in the card's front matter, all values text:
+1. Define the block `owner_question` in the card's front matter:
 
    | Field | Most characters | Meaning |
    | --- | --- | --- |
-   | `question` | 90 | one sentence that ends with a question mark |
-   | `if_yes` | 130 | what happens |
-   | `main_risk` | 110 | a real consequence, not a risk level |
-   | `undo` | 80 | how and until when, or "Cannot be undone" |
-   | `recommendation` | 3 to 9 | `yes`, `no` or `your call` |
-   | `because` | 110 | the best reason for it |
-   | `if_no` | 80 | what stays as it is |
-   | `cost` | 80 | money, the owner's time, agent usage |
+   | `question` | 80 | one sentence that ends with a question mark |
+   | `if_yes` | 110 | what happens |
+   | `main_risk` | 100 | a real consequence, not a risk level |
+   | `undo` | 70 | how and until when, or "Cannot be undone" |
+   | `recommendation` | 9 | `yes`, `no` or `your call` |
+   | `because` | 90 | the best reason for it |
+   | `if_no` | 70 | what stays as it is |
+   | `cost` | 70 | money, the owner's time, agent usage |
    | `answer_by` | 10 | an ISO date, or `none` |
 
-2. One function `owner_question(meta)` returns the clean fields, or the list of what is wrong. A field is wrong when it is
-   missing, empty, too long, has a line break or a control character, fails `outbound_ok`, or holds one of "TBC", "TODO",
-   "unknown", "MISSING", "does not say". Never cut or clean a field to make it fit: `plain` must leave it unchanged.
-3. `decision_context` passes the clean fields on. When the block is present but wrong, the card is not sent. It is listed as
-   skipped with the reason `owner_question_incomplete` and the names of the wrong fields.
-4. `_package`: when the clean fields are there, build the message by code and do not call the author model. Title, in
-   ASCII because the sender drops anything else: `<label> - <repository in words> - <owner reason in two or three words>`. Body lines, in this order: the question; `YES:`; `RISK:`;
-   `UNDO:`; `OPUS SAYS:` the recommendation and its reason; `NO:`; `COST:`; `BEFORE:`; `ANSWER BY:` only when it is a date;
-   the reply line, which also says that a note may follow a yes. The whole message passes `fifteen_second_ok`; if it does
-   not, the card is treated as incomplete. Do not raise `PACKAGE_FORMAT`: an open request keeps its present message.
-5. `BEFORE:` comes from the owner ledger by code: the owner's last decision on the same task and its date, or "nothing
-   found". It never quotes the owner.
-6. A card without the block keeps today's message. Protected cards keep the second yes.
-7. Tests: the exact message for one full card; the author model is not called for it; each wrong field, one by one, stops the
-   sending and is named; a block of the wrong type; a card without the block is unchanged; `BEFORE:` with an approval, a
-   decline and nothing; the second yes still applies to a protected card.
-8. Run only the test files named in this card and `tests/test_owner_inbox.py`. The controller runs the full suite.
+2. One function `owner_question(meta)` returns the clean fields, or the names of the wrong ones. Accept YAML booleans for
+   `recommendation` and YAML dates for `answer_by`, and turn them into text. A field is wrong when it is missing, empty, too
+   long, has a line break or a control character, fails `outbound_ok`, is changed by `plain`, or holds "TBC", "TODO",
+   "unknown", "MISSING" or "does not say". So is a question without its question mark, a recommendation outside the three
+   values and an invalid date. Never cut or clean a field to make it fit.
+3. `decision_context` passes on the clean fields, or the names of the wrong ones.
+4. `_package`: with nine clean fields, build the message by code and do not call the author model. Title, in ASCII:
+   `<label> - <repository in words> - <owner reason in two or three words>`, with words for every value of
+   `OWNER_GATE_CLASSES` and `WIP_PROTECTED_GATES`. Body lines in this order: the question; `YES:`; `RISK:`; `UNDO:`; `SCOPE:`
+   the full text of `scope_line`, never cut; `CARD SAYS:` the recommendation and its reason; `NO:`; `COST:`; `BEFORE:`, with
+   the answer date on the same line when there is one; the reply line, which also says that a note may follow a yes.
+   It is `CARD SAYS`, not Opus: nothing here checks who wrote it.
+5. A destructive card keeps the forced undo text, whatever its block says. A protected card keeps the second yes.
+6. `BEFORE:` comes from the owner ledger by code: the owner's last decision on the same task and its date, or "nothing
+   found". Read `listing()` with owner rows only, revoked and superseded ones included, because an edit revokes an approval
+   and this line exists to show repeats. It never quotes the owner.
+7. When a field is wrong, or the whole message fails `fifteen_second_ok`, send today's message instead and log the names of
+   the wrong fields once per card revision. No question is held back in this increment. Do not raise `PACKAGE_FORMAT`.
+8. Tests: the exact message for one full card; the author model is not called for it; each wrong field, one by one, gives
+   today's message and is named in the log; YAML booleans and dates; a block of the wrong type; a `**` scope is shown as the
+   whole repository; a scope text that does not fit gives today's message; forced undo; every owner class has title words;
+   `BEFORE:` with an approval, a revoked approval, a decline and nothing; the second yes; a card without the block is
+   unchanged.
+9. Run only the test files named in this card and `tests/test_owner_inbox.py`. The controller runs the full suite.
 
 ## Done when
 
@@ -111,5 +121,5 @@ The tests pass, and the result document shows one full message as the phone rece
 
 ## Stops
 
-Stop and report if a field could reach the phone unchecked, if an approval could be recorded for a card whose question was
-not shown whole, or if the change needs a file outside this card.
+Stop and report if a field could reach the phone unchecked, if any code-built safeguard line would be lost, if a real owner
+question could be held back unseen, or if the change needs a file outside this card.
