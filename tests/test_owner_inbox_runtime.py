@@ -640,7 +640,7 @@ def test_a_cards_own_question_reaches_the_phone_without_a_model_and_needs_a_seco
     opened = run(31)
     [item] = opened["items"].values()
     [post] = [post for post in phone.sent if post["title"].startswith("O1 - ")]
-    assert post["title"] == "O1 - Odysseus - login or key" and authored == []
+    assert post["title"] == "O1 - Odysseus - account decision" and authored == []
     assert post["body"].split("\n")[0] == QUESTION["question"]
     assert f"BEFORE: you declined it on {today()}." in post["body"].split("\n")
     assert "SECRET OWNER WORDS" not in post["body"]
@@ -659,3 +659,70 @@ def test_a_card_without_the_block_reads_no_history(db, frontier, monkeypatch):  
     monkeypatch.setattr(ledger, "listing", lambda *a, **k: pytest.fail("history was read for a card with no question"))
     [candidate] = glue.gather(OWNER)
     assert "before" not in candidate and "owner_question" not in candidate["context"]
+
+
+BROKEN_CARDS = {
+    "unhashable card": lambda text: text.replace("---\n", "---\nextra:\n  1: one\n  two: 2\n", 1),
+    "unhashable scope": lambda text: text.replace("---\n", "---\noutputs:\n- 1: one\n  two: 2\n", 1),
+    "unreadable front matter": lambda text: text.replace("---\n", "---\nbroken: [\n", 1),
+    "not text": lambda text: "\udcff" + text,                                # written back as a byte that is not UTF-8
+    "unusable field": lambda text: text.replace("denied_paths:", "denied_paths: 5\nwas:"),
+}
+
+
+@pytest.mark.parametrize("breakage", list(BROKEN_CARDS))
+def test_one_bad_card_is_skipped_while_the_others_the_replies_and_stop_still_work(
+        db, frontier, monkeypatch, phone_cycle, caplog, breakage):  # noqa: F811
+    add, _ = frontier
+    gated(add, owner_gate_class="credential")
+    bad = add("h", write=True, approval_required=True, owner_gate_class="credential", denied_paths=DENIES,
+              allowed_paths=["docs/notes/**"])
+    root = rt.refresh_frontier(["odysseus"])["roots"]["odysseus"]
+    path = root / rt.portfolio.LAYOUT["odysseus"][0] / "ready" / "h.md"
+    good_text = path.read_text()
+    owed = [debt(bad["ref"], task_id="h"), debt()]              # the bad card is walked first
+    monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: owed)
+    phone, run = phone_cycle
+    run(0)
+    items = {item["task_id"]: item for item in run(31)["items"].values()}
+    assert set(items) == {"g", "h"} and {item["state"] for item in items.values()} == {"open"}
+
+    path.write_text(BROKEN_CARDS[breakage](good_text), errors="surrogateescape")
+    phone.say("stop", T0 + 32 * 60)
+    phone.say(f"approve {items['g']['label']}", T0 + 32 * 60 + 1)
+    with caplog.at_level("WARNING", logger="src.owner_inbox_runtime"):
+        state = run(33)
+    [logged] = [r.getMessage() for r in caplog.records if r.name == "src.owner_inbox_runtime"]
+    assert logged.startswith(f"owner inbox: skipped a card that cannot be read or hashed: {bad['ref']} (")
+    assert any(post["body"] == "Nothing is running." for post in phone.sent)
+    assert state["echo"]["item"] == items["g"]["id"] and state["items"][items["h"]["id"]]["state"] == "withdrawn"
+    phone.say("yes", T0 + 34 * 60)
+    assert run(35)["items"][items["g"]["id"]]["state"] == "answered"
+
+    path.write_text(good_text)
+    run(37)
+    again = run(39)["items"][items["h"]["id"]]
+    assert again["state"] == "open" and again["label"] != items["h"]["label"]
+
+
+def test_a_card_that_has_left_its_folder_is_passed_over_without_a_log_line(db, frontier, monkeypatch, caplog):  # noqa: F811
+    add, _ = frontier
+    gated(add, owner_gate_class="credential")
+    owed = [debt("odysseus:ready/gone.md", task_id="gone"), debt()]
+    monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: owed)
+    with caplog.at_level("WARNING", logger="src.owner_inbox_runtime"):
+        assert [c["task_id"] for c in glue.gather(OWNER)] == ["g"]
+    assert [r for r in caplog.records if r.name == "src.owner_inbox_runtime"] == []
+
+
+def test_a_ledger_failure_is_not_taken_for_a_bad_card(db, frontier, monkeypatch):  # noqa: F811
+    add, _ = frontier
+    gated(add, owner_gate_class="credential")
+    monkeypatch.setattr(rt, "all_owed_reviews", lambda db_, owner: [debt()])
+
+    def fail(*args):
+        raise RuntimeError("ledger unavailable")
+
+    monkeypatch.setattr(ledger, "retire_stale_approval", fail)
+    with pytest.raises(RuntimeError):
+        glue.gather(OWNER)                                 # an empty list here would withdraw every open question

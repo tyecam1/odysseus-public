@@ -176,26 +176,36 @@ def _scan(owner: str, *, fresh: bool = False):
             if debt.get("gate") != "owner_approval" or not isinstance(debt.get("task_ref"), str) or ":" not in debt["task_ref"]:
                 continue
             ref = debt["task_ref"]
+            # Only work on the card itself is guarded. A ledger or database failure must still end the cycle: a list that
+            # is short for that reason would withdraw open questions.
             try:
                 meta, body = rt._contract(frontier, {"ref": ref})
-            except Exception:
+                if not meta or not meta.get("task_id"):
+                    continue
+                scope = rt.approval_scope(meta)
+                task_id = str(meta["task_id"])
+                facts = context = None
+                floor = False
+                if rt._owner_gate_class_valid(meta):
+                    facts = card_facts(meta, body)
+                    context = rt.decision_context(debt, frontier, card=(meta, body))
+                    floor = owner_gate_tier(meta) == "advisor" and advisor_floor(meta)
+            except FileNotFoundError:
+                continue                        # the card has left this folder: there is nothing to read or to ask
+            except Exception as exc:
+                log.warning("owner inbox: skipped a card that cannot be read or hashed: %s (%s)", ref, type(exc).__name__)
                 continue
-            if not meta or not meta.get("task_id"):
-                continue
-            scope = rt.approval_scope(meta)
-            task_id = str(meta["task_id"])
             key = (ref.split(":", 1)[0], task_id, scope)
             gate = meta.get("owner_gate_class")
-            if not rt._owner_gate_class_valid(meta):
+            if facts is None:
                 ledger.retire_stale_approval(db, owner, *key, None, gate)
                 continue
-            facts = card_facts(meta, body)
             needs_owner = ledger.retire_stale_approval(db, owner, *key, facts["fp"], gate)
             # The debt may name an older revision: a run updates it only when it next reaches the card. The question shown
             # and the approval recorded both use the card as it is now.
             if key in held or rt._approval_valid(meta, key[0], facts["fp"], body=body, approvals=approved):
                 continue
-            if not needs_owner and owner_gate_tier(meta) == "advisor" and advisor_floor(meta):
+            if not needs_owner and floor:
                 floor_waiting += 1
                 if delegated and (key[0], key[1]) not in barred_pairs and ref not in barred_refs and _patient(debt):
                     targets.append({"task_ref": ref, "task_id": task_id, "scope": scope, "meta": meta, "body": body,
@@ -204,7 +214,6 @@ def _scan(owner: str, *, fresh: bool = False):
                     continue                     # the advisor decides it; it never reaches the phone unless it escalates
             # Everything else reaches the owner: an explicit owner class, a card the floor excludes (high risk, human executor,
             # protected paths), an escalated card, and EVERY card while delegation or the advisor worker is not in force.
-            context = rt.decision_context(debt, frontier, card=(meta, body))
             before = {}
             if "owner_question" in context:
                 history = ledger.listing(db, owner, 200) if history is None else history      # 200 is listing's maximum

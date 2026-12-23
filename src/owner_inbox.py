@@ -170,14 +170,27 @@ def fifteen_second_ok(title: str, body: str, *, digest: bool = False) -> bool:
 PACKAGE_FORMAT = 3                       # an open request shown in an older layout is queued again so the owner sees the current one
 _REPO_LABEL = {"odysseus": "Odysseus", "misumi": "Misumi", "obsidian-phd": "PhD"}
 _GATE_PHRASE = {
+    "none": "the card names no owner-only reason",     # never shown (`_gate` reads none as no class); listed for completeness
     "credential": "it involves a login, key or account",
     "financial": "it can spend money",
+    "money": "it can spend money",
     "people": "it involves other people's data or consent",
+    "other_people": "it involves other people's data or consent",
+    "people-consent": "it needs other people's consent",
     "destructive": "it can delete or overwrite things for good",
     "security": "it changes a security setting",
+    "security-permission": "it changes a security permission",
     "external": "it writes to a service outside your own systems",
+    "external_write": "it writes to a service outside your own systems",
+    "external-dependency": "it depends on something outside your own systems",
     "publishing": "it publishes something under your name",
+    "external-publication": "it publishes something under your name",
     "physical": "it needs you to act in person",
+    "physical_labour": "it needs you to act in person",
+    "physical-safety": "it involves physical safety",
+    "research-ethics": "it raises a research ethics question",
+    "research-judgment": "it needs your research judgment",
+    "contract_conflict": "the rules it works under conflict",
 }
 _GOVERNANCE_PATHS = ("config", "routes", ".github", "src/owner", "src/estate", "src/lazy_usage", "src/approval", "scripts/agentic")
 _GOVERNANCE_FILES = ("agents.md", "claude.md")                              # at any depth
@@ -251,21 +264,29 @@ def _gate(ctx: dict) -> str:
 def scope_line(ctx: dict, repo_label: Optional[str]) -> Optional[str]:
     """Where agents may write, and how much is off limits, built by CODE from the card's own scope fields. The widest scopes
     (the whole repository, or many areas) are stated as such, never summarised as smaller than they are."""
-    paths = [p for p in ((ctx or {}).get("write_paths") or []) if isinstance(p, str)][:200]
+    paths = [p for p in ((ctx or {}).get("write_paths") or []) if isinstance(p, str)]
     where = f" in the {repo_label} repository" if repo_label else ""
     if any(_norm_path(p) == "" for p in paths):
         text = "agents may change anything" + where
     else:
-        areas = []
+        areas, unnamed = [], set()
         for p in paths:
             head = _norm_path(p).split("/")[0]
             label = _AREAS.get(head) or (f"files in {head}" if re.fullmatch(r"[a-z.][a-z0-9_.-]{1,20}", head) else None)
-            if label and label not in areas:
+            if not label or not outbound_ok(label) or plain(label, len(label)) != label:
+                unnamed.add(head)                   # no words for it, or a name the phone would strip: counted, never dropped
+            elif label not in areas:
                 areas.append(label)
-        if not areas:
+        if not areas and not unnamed:
             return "the card does not list where agents may write."
-        extra = len(areas) - 4
-        text = "agents may change " + (", ".join(areas[:4]) + f" and {extra} more areas" if extra > 0 else _words_join(areas)) + where
+        extra = max(len(areas) - 4, 0) + len(unnamed)
+        if not areas:
+            listed = f"{extra} area" + ("s" if extra > 1 else "")
+        elif unnamed:
+            listed = ", ".join(areas[:4]) + f" and {extra} more area" + ("s" if extra > 1 else "")
+        else:
+            listed = ", ".join(areas[:4]) + f" and {extra} more areas" if extra else _words_join(areas)
+        text = "agents may change " + listed + where
     protected = (ctx or {}).get("denied_count")
     if isinstance(protected, int) and protected > 0:
         text += f"; {protected} protected areas stay off limits"
@@ -309,26 +330,43 @@ QUESTION_LIMITS = {"question": 80, "if_yes": 110, "main_risk": 100, "undo": 70, 
                    "if_no": 70, "cost": 70, "answer_by": 10}
 _RECOMMENDATIONS = {"yes": "Yes", "no": "No", "your call": "Your call"}
 _PLACEHOLDER = re.compile(r"\b(?:tbc|todos?|unknown|missing)\b|does not say", re.I)
-_QUESTION_LABELS = re.compile(r"\b(?:YES|RISK|UNDO|SCOPE|WHY YOU|CARD SAYS|NO|COST|BEFORE|ADVICE|REPLY)\s*:")   # nor can a card
-_REASON_WORDS = {
-    "": "owner approval", "none": "owner approval", "money": "spends money", "financial": "spends money",
-    "credential": "login or key", "external_write": "writes outside", "other_people": "other people",
-    "people-consent": "people's consent", "destructive": "permanent deletion", "security": "security change",
-    "security-permission": "security permission", "external-publication": "public release",
-    "contract_conflict": "conflicting rules", "physical_labour": "physical work", "physical-safety": "physical safety",
-    "research-ethics": "research ethics", "research-judgment": "research judgment", "external-dependency": "outside dependency",
+_QUESTION_LABELS = re.compile(r"\b(?:YES|RISK|UNDO|SCOPE|WHY YOU|CARD SAYS|NO|COST|BEFORE|ADVICE|REPLY)\s*:", re.I)  # nor can a card
+_REQUEST_LABEL = re.compile(r"\b[OPMS][0-9]+\b", re.I)                   # the labels `assign_label` issues: O2, P14, M3, S1
+# What a fact may hold besides Latin letters: digits, the space, English punctuation and the money and percent signs.
+_FACT_CHARS = frozenset("0123456789 .,;:!?'\"()[]-&\u2013\u2014\u2018\u2019\u201c\u201d\u2026\u00a3\u20ac$%")
+_LATIN_UNDECOMPOSED = frozenset("ØøŁłĐđÆæŒœßÞþÐð")     # accented or extended Latin letters with no base-plus-accent form
+_REASON_WORDS = {                                                           # the last part of the title: a kind of decision
+    "": "owner approval", "none": "owner approval", "money": "money decision", "financial": "money decision",
+    "credential": "account decision", "external_write": "outside service decision", "other_people": "decision about other people",
+    "people-consent": "decision about other people", "destructive": "deletion decision", "security": "security decision",
+    "security-permission": "security decision", "external-publication": "publishing decision",
+    "contract_conflict": "contract decision", "physical_labour": "physical work", "physical-safety": "physical work",
+    "research-ethics": "research decision", "research-judgment": "research decision",
+    "external-dependency": "outside service decision",
 }
 
 
-def _field_ok(name: str, value, limit: int) -> bool:
+def owner_today() -> date:
+    """The owner's date now, in the UK."""
+    return _local(time.time()).date()
+
+
+def _fact_char(char: str) -> bool:
+    if char in _FACT_CHARS or char in _LATIN_UNDECOMPOSED:
+        return True
+    base, *accents = unicodedata.normalize("NFD", char)
+    return base.isascii() and base.isalpha() and all(unicodedata.combining(a) for a in accents)
+
+
+def _field_ok(name: str, value, limit: int, today: date) -> bool:
     """True when `value` can reach the phone exactly as the card wrote it."""
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
         return False
-    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in value):
+    if not all(map(_fact_char, value)):                     # an allowlist: controls, emoji, look-alike letters and marks fail
         return False
     if not outbound_ok(value) or plain(value, limit) != value:
         return False
-    if _PLACEHOLDER.search(value) or _LABELS.search(value) or _QUESTION_LABELS.search(value):
+    if _PLACEHOLDER.search(value) or _LABELS.search(value) or _QUESTION_LABELS.search(value) or _REQUEST_LABEL.search(value):
         return False
     if name == "question":
         return value.endswith("?")
@@ -338,26 +376,28 @@ def _field_ok(name: str, value, limit: int) -> bool:
         if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
             return False
         try:
-            date.fromisoformat(value)
+            return date.fromisoformat(value) >= today
         except ValueError:
             return False
     return True
 
 
-def owner_question(meta) -> tuple:
+def owner_question(meta, today: Optional[date] = None) -> tuple:
     """(fields, []) when the card's `owner_question` block can be shown word for word, else (None, the wrong field names;
-    just "owner_question" when there is no block of fields). Nothing is ever cut or cleaned to make it fit."""
+    just "owner_question" when there is no block of fields). Nothing is ever cut or cleaned to make it fit.
+    `today` is the owner's UK date (the clock's when not given): an `answer_by` before it is wrong."""
     block = meta.get("owner_question") if isinstance(meta, dict) else None
     if not isinstance(block, dict):
         return None, ["owner_question"]
     fields, wrong = {}, []
+    today = today or owner_today()
     for name, limit in QUESTION_LIMITS.items():
         value = block.get(name)
         if name == "recommendation" and isinstance(value, bool):    # YAML reads a bare yes or no as a boolean
             value = "yes" if value else "no"
         elif name == "answer_by" and type(value) is date:           # and a bare ISO date as a date (a timestamp is wrong)
             value = value.isoformat()
-        if _field_ok(name, value, limit):
+        if _field_ok(name, value, limit, today):
             fields[name] = value
         else:
             wrong.append(name)
